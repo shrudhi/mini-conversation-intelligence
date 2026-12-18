@@ -95,7 +95,7 @@ export default function CaseStudyPage() {
           </div>
           <a
             className="case-study-linkedin"
-            href="https://www.linkedin.com/in/REPLACE-ME"
+            href="https://www.linkedin.com/in/shrudhisatya/"
             target="_blank"
             rel="noreferrer"
           >
