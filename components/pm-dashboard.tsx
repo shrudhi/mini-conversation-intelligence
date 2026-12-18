@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { OutcomeInsightCard, ProductDecisionCard } from "@/components/product-decision-card";
 import { formatSentimentLabel } from "@/lib/intent";
 
 type Criterion = {
@@ -179,10 +180,15 @@ type Measured = {
   }>;
   productDecisions: Array<{
     id: string;
-    priority: "high" | "medium" | "watch";
+    priority: "high" | "medium" | "low" | "watch";
     title: string;
     why: string;
     action: string;
+    evidence?: string;
+    proposedFix?: string;
+    expectedImpact?: string;
+    priorityReason?: string;
+    technicalDetail?: string;
     evidenceCount: number;
     relatedChats: Array<{
       sessionId: string;
@@ -192,6 +198,13 @@ type Measured = {
       label: string;
     }>;
   }>;
+  outcomeInsight?: {
+    passPct: number;
+    resolutionPct: number;
+    headline: string;
+    explanation: string;
+    storySupported: boolean;
+  } | null;
   needsAttention: Array<{
     key: string;
     label: string;
@@ -684,31 +697,18 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
               <div className="panel-head">
                 <h2>
                   Recommended product decisions{" "}
-                  <InfoTip text="Prioritized from weak criteria and recurring failure patterns. Open a decision to see linked chats that illustrate the issue." />
+                  <InfoTip text="Plain-English PM decisions from weak criteria and failure patterns. Open a card for linked chats; technical metrics sit under Technical detail." />
                 </h2>
                 <p>Top fixes with chat evidence. Expand for full detail.</p>
               </div>
+              <OutcomeInsightCard insight={measured.outcomeInsight} />
               {previewDecisions.length === 0 ? (
                 <p className="muted">Not enough measured failures to recommend a change yet.</p>
               ) : (
                 <>
                   <ul className="pm-decision-list">
                     {previewDecisions.map((item) => (
-                      <li key={item.id} className={`pm-decision pm-decision-${item.priority}`}>
-                        <div className="pm-decision-head">
-                          <span className="pm-priority">{item.priority}</span>
-                          <strong>{item.title}</strong>
-                        </div>
-                        <p className="pm-decision-why">{item.why}</p>
-                        <div className="pm-decision-meta">
-                          <span>
-                            {item.relatedChats?.length ?? 0} linked chat{(item.relatedChats?.length ?? 0) === 1 ? "" : "s"}
-                          </span>
-                          <button type="button" className="ghost pm-decision-open" onClick={() => openDecision(item.id)}>
-                            View details
-                          </button>
-                        </div>
-                      </li>
+                      <ProductDecisionCard key={item.id} item={item} onOpenDetails={() => openDecision(item.id)} />
                     ))}
                   </ul>
                   {enrichedDecisions.length > 3 ? (
@@ -1488,10 +1488,28 @@ function DecisionModal({
             </ul>
           </aside>
           <div className="pm-modal-detail">
-            <span className={`pm-priority pm-priority-${active.priority}`}>{active.priority}</span>
+            <span className={`pm-priority pm-priority-${active.priority === "watch" ? "low" : active.priority}`}>
+              {active.priority === "watch" ? "low" : active.priority}
+            </span>
             <h3>{active.title}</h3>
-            <p>{active.why}</p>
-            <p className="pm-decision-action">{active.action}</p>
+            {active.priorityReason ? <p className="pm-decision-priority-reason">{active.priorityReason}</p> : null}
+            <p>
+              <span className="pm-decision-field">Evidence</span> {active.evidence || active.why}
+            </p>
+            <p className="pm-decision-action">
+              <span className="pm-decision-field">Proposed fix</span> {active.proposedFix || active.action}
+            </p>
+            {active.expectedImpact ? (
+              <p className="pm-decision-impact">
+                <span className="pm-decision-field">Expected impact</span> {active.expectedImpact}
+              </p>
+            ) : null}
+            {active.technicalDetail ? (
+              <details className="pm-decision-tech">
+                <summary>Technical detail</summary>
+                <p>{active.technicalDetail}</p>
+              </details>
+            ) : null}
             <h4>
               Related chats{" "}
               <InfoTip text="Live conversations that illustrate this decision. Open one to inspect turns, evidence, and scorecard." />
@@ -1784,6 +1802,12 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
     .slice(0, 8)
     .map((item) => {
       const fails = item.assessedCount - item.passCount;
+      const pctNow = item.passRate === null ? 0 : Math.round(item.passRate * 100);
+      const target = Math.min(98, Math.max(pctNow + 12, 85));
+      const priority = ((item.passRate ?? 1) < 0.7 ? "high" : (item.passRate ?? 1) < 0.85 ? "medium" : "low") as
+        | "high"
+        | "medium"
+        | "low";
       const related = runs
         .filter((run) => {
           const status = statusOf(run, item.criterion);
@@ -1802,13 +1826,15 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
         });
       return {
         id: `criterion-${item.criterion}`,
-        priority: ((item.passRate ?? 1) < 0.7 ? "high" : (item.passRate ?? 1) < 0.85 ? "medium" : "watch") as
-          | "high"
-          | "medium"
-          | "watch",
-        title: `Strengthen ${item.label.toLowerCase()}`,
-        why: `${fails} fail${fails === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"} (${item.passRate === null ? "—" : `${Math.round(item.passRate * 100)}%`} pass). Weight ${item.weight} pts.`,
+        priority,
+        title: `${item.label} is below target → strengthen this Care gate`,
+        why: `${fails} non-pass outcomes across ${item.assessedCount} assessed runs (${pctNow}% pass).`,
         action: item.productSignal,
+        evidence: `Seen in ${fails} of ${item.assessedCount} assessed runs (${pctNow}% pass).`,
+        proposedFix: item.productSignal,
+        expectedImpact: `${item.label} ${pctNow}% → ~${target}%.`,
+        priorityReason: `${priority === "high" ? "High" : priority === "medium" ? "Medium" : "Low"} — ${item.label} pass rate is ${pctNow}%.`,
+        technicalDetail: `Criterion ${item.criterion} · weight ${item.weight} pts.`,
         evidenceCount: fails,
         relatedChats: related,
       };
@@ -1850,6 +1876,7 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
     passTrend,
     criterionHealth,
     productDecisions,
+    outcomeInsight: null,
     needsAttention: [],
     failures: [],
     note: `Filtered to ${runs.length} measured run${runs.length === 1 ? "" : "s"}.`,

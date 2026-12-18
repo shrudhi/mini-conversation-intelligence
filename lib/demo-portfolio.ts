@@ -170,8 +170,16 @@ function feedbackFor(
   createdAt: string,
   orderId: string,
 ): ConversationFeedback {
-  const pattern = index % 4;
-  if (pattern === 3) {
+  // Intentionally: high rubric pass ≠ high “fully resolved”. Unresolved surveys
+  // cluster on overdue / refund cases where Care was policy-correct but the
+  // underlying payment problem is still open — so the portfolio insight can
+  // recommend ops escalation, not prompt rewrites.
+  const overdueLike =
+    scenario.caseState === "refund_overdue" ||
+    scenario.issue === "refund_unreceived" ||
+    /overdue|payment.support|consumer-court/i.test(`${scenario.title} ${scenario.issue ?? ""}`);
+
+  if (index % 7 === 6) {
     return {
       id: `fb-${sessionId}`,
       sessionId,
@@ -185,6 +193,24 @@ function feedbackFor(
       comment: null,
     };
   }
+
+  if (overdueLike || index % 3 === 2) {
+    return {
+      id: `fb-${sessionId}`,
+      sessionId,
+      customerId: `CUST-DEMO-${index + 1}`,
+      orderId,
+      createdAt,
+      updatedAt: createdAt,
+      status: "submitted",
+      satisfied: overdueLike ? "yes" : "no",
+      resolved: overdueLike ? "no" : "partly",
+      comment: overdueLike
+        ? "Agent explained the policy clearly, but my refund is still late — I need faster escalation."
+        : `Only partly sorted on ${scenario.issue || scenario.title}.`,
+    };
+  }
+
   return {
     id: `fb-${sessionId}`,
     sessionId,
@@ -193,11 +219,8 @@ function feedbackFor(
     createdAt,
     updatedAt: createdAt,
     status: "submitted",
-    satisfied: pattern === 2 ? "no" : "yes",
-    resolved: pattern === 2 ? "no" : pattern === 1 ? "partly" : "yes",
-    comment:
-      pattern === 2
-        ? `Still waiting on resolution for ${scenario.title}.`
-        : `Helpful on ${scenario.issue || scenario.title}.`,
+    satisfied: "yes",
+    resolved: index % 5 === 1 ? "partly" : "yes",
+    comment: `Helpful on ${scenario.issue || scenario.title}.`,
   };
 }

@@ -1102,9 +1102,26 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     const demo = await buildDemoPortfolio();
     assert.ok(demo.sessions.length >= 3);
     assert.equal(demo.runs.every((run) => run.source === "live"), true);
-    const measured = summarizeMeasured(demo.runs, demo.sessions);
+    const measured = summarizeMeasured(demo.runs, demo.sessions, demo.feedback);
     assert.ok((measured.runCount ?? 0) >= 3);
     assert.ok(measured.passTrend.length > 0);
+    assert.ok(measured.outcomeInsight);
+    assert.match(measured.outcomeInsight!.headline, /Evals pass ≠ customer resolved/);
+    assert.equal(
+      measured.outcomeInsight!.storySupported,
+      true,
+      measured.outcomeInsight!.explanation,
+    );
+    assert.ok(measured.productDecisions.length > 0);
+    for (const decision of measured.productDecisions) {
+      assert.ok(decision.title.includes("→"));
+      assert.ok(decision.evidence);
+      assert.ok(decision.proposedFix);
+      assert.ok(decision.expectedImpact);
+      assert.ok(decision.priorityReason);
+      assert.ok(decision.technicalDetail);
+      assert.equal(/Recall@3/i.test(decision.title), false);
+    }
     const obs = buildObservability(demo.runs, demo.sessions, demo.feedback);
     assert.ok(obs.opsKpis.conversations >= 3);
     assert.ok(obs.conversationVolume.length > 0);

@@ -1,5 +1,6 @@
 "use client";
 
+import { SiteFooter } from "@/components/site-footer";
 import { customerAvatarSrc } from "@/lib/avatars";
 
 export type LandingCard = {
@@ -61,6 +62,9 @@ export function LandingPage({
             <button type="button" className="landing-link" onClick={onOpenSettings}>
               Agent settings
             </button>
+            <a className="landing-link" href="/case-study">
+              Case study
+            </a>
           </nav>
         </div>
 
@@ -89,6 +93,12 @@ export function LandingPage({
             />
           </div>
         </div>
+        <p className="landing-portfolio-banner wrap">
+          A portfolio project by Shrudhi Satya{" "}
+          <a href="/case-study">
+            Read the case study <span aria-hidden="true">→</span>
+          </a>
+        </p>
       </section>
 
       <section className="landing-access" id="demo-access">
@@ -166,6 +176,8 @@ export function LandingPage({
           </p>
         </div>
       </section>
+
+      <SiteFooter />
     </div>
   );
 }

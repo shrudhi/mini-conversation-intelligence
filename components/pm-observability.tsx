@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { DonutChart, HorizontalBars, LineChart, MultiBarChart } from "@/components/dashboard-charts";
+import { OutcomeInsightCard, ProductDecisionCard } from "@/components/product-decision-card";
 
 type Observability = {
   conversationVolume: Array<{ date: string; conversations: number; tickets: number; handoffs: number }>;
@@ -44,12 +45,31 @@ type Measured = {
   }>;
   productDecisions: Array<{
     id: string;
-    priority: "high" | "medium" | "watch";
+    priority: "high" | "medium" | "low" | "watch";
     title: string;
     why: string;
     action: string;
+    evidence?: string;
+    proposedFix?: string;
+    expectedImpact?: string;
+    priorityReason?: string;
+    technicalDetail?: string;
     evidenceCount: number;
+    relatedChats?: Array<{
+      sessionId: string;
+      runId: string;
+      orderId: string | null;
+      scenarioId: string | null;
+      label: string;
+    }>;
   }>;
+  outcomeInsight?: {
+    passPct: number;
+    resolutionPct: number;
+    headline: string;
+    explanation: string;
+    storySupported: boolean;
+  } | null;
   note: string;
 };
 
@@ -338,23 +358,17 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
               <div className="panel-head">
                 <h2>
                   Recommended product decisions{" "}
-                  <InfoTip text="Prioritized roadmap hints from weak criteria, recurring failure patterns, incomplete scorecards, and low overall pass rate. High = fix first." />
+                  <InfoTip text="Plain-English PM decisions from weak criteria and failure patterns. Technical metrics stay under Technical detail." />
                 </h2>
-                <p>Prioritized from quality gates, failures, and ops pressure.</p>
+                <p>Prioritized from quality gates, failures, and customer outcomes.</p>
               </div>
+              <OutcomeInsightCard insight={measured.outcomeInsight} />
               {(measured.productDecisions ?? []).length === 0 ? (
                 <p className="muted">Not enough signal to recommend a change yet.</p>
               ) : (
                 <ul className="pm-decision-list">
                   {measured.productDecisions.slice(0, 4).map((item) => (
-                    <li key={item.id} className={`pm-decision pm-decision-${item.priority}`}>
-                      <div className="pm-decision-head">
-                        <span className="pm-priority">{item.priority}</span>
-                        <strong>{item.title}</strong>
-                      </div>
-                      <p className="pm-decision-why">{item.why}</p>
-                      <p className="muted">{item.action}</p>
-                    </li>
+                    <ProductDecisionCard key={item.id} item={item} compact />
                   ))}
                 </ul>
               )}

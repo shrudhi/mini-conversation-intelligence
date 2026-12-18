@@ -1,9 +1,36 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
+const siteUrl = "https://mini-conversation-intelligence.vercel.app";
+const title = "VelaWear Care: Voice AI agent with evals | Shrudhi Satya";
+const description =
+  "Portfolio demo: bilingual voice Care for fashion returns/refunds, with a gated eval rubric, Performance dashboard, and Conversation review.";
+
 export const metadata: Metadata = {
-  title: "VelaWear Care · Support that listens",
-  description: "Talk to the VelaWear voice agent about orders, returns and refunds.",
+  metadataBase: new URL(siteUrl),
+  title,
+  description,
+  openGraph: {
+    title,
+    description,
+    url: siteUrl,
+    siteName: "VelaWear Care",
+    type: "website",
+    images: [
+      {
+        url: "/velawear-hero.jpg",
+        width: 920,
+        height: 560,
+        alt: "VelaWear customers shopping multi-category fashion in store",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+    images: ["/velawear-hero.jpg"],
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

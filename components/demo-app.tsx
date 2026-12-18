@@ -5,9 +5,17 @@ import { LandingPage, type LandingCard } from "@/components/landing-page";
 import { SupportQaDashboard } from "@/components/pm-dashboard";
 import { PmObservability } from "@/components/pm-observability";
 import { PmSettings } from "@/components/pm-settings";
+import { SiteFooter } from "@/components/site-footer";
 import { VoiceAgent } from "@/components/voice-agent";
 
 type View = "landing" | "support" | "pm" | "qa" | "settings";
+
+function viewFromSearch(): View | null {
+  if (typeof window === "undefined") return null;
+  const value = new URLSearchParams(window.location.search).get("view");
+  if (value === "support" || value === "pm" || value === "qa" || value === "settings") return value;
+  return null;
+}
 
 export function DemoApp() {
   const [view, setView] = useState<View>("landing");
@@ -16,6 +24,11 @@ export function DemoApp() {
   const [loading, setLoading] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<{ customerId: string; orderId: string } | null>(null);
+
+  useEffect(() => {
+    const fromUrl = viewFromSearch();
+    if (fromUrl) setView(fromUrl);
+  }, []);
 
   useEffect(() => {
     void fetch("/api/status")
@@ -72,6 +85,9 @@ export function DemoApp() {
         >
           Agent settings
         </button>
+        <a className="landing-link" href="/case-study">
+          Case study
+        </a>
       </nav>
     );
   }
@@ -114,6 +130,7 @@ export function DemoApp() {
               }}
             />
           </main>
+          <SiteFooter dark />
         </div>
       ) : null}
 
@@ -130,6 +147,7 @@ export function DemoApp() {
           <main className="page wrap">
             <PmObservability onOpenSupportQa={() => setView("qa")} />
           </main>
+          <SiteFooter dark />
         </div>
       ) : null}
 
@@ -146,6 +164,7 @@ export function DemoApp() {
           <main className="page wrap">
             <SupportQaDashboard focusSession={focusSession} />
           </main>
+          <SiteFooter dark />
         </div>
       ) : null}
 
@@ -162,6 +181,7 @@ export function DemoApp() {
           <main className="page wrap">
             <PmSettings />
           </main>
+          <SiteFooter dark />
         </div>
       ) : null}
     </>

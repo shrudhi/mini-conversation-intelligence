@@ -3,9 +3,11 @@ import { CRITERION_IDS, CRITERION_LABELS, RUBRIC_WEIGHTS, idempotencyKey, type C
 import { applyCustomerTurn, createState, type TicketResult } from "./agent";
 import { formatInr, getCaseByAlias, getCaseByOrderId, getPolicy, listCases } from "./cases";
 import { asksForHuman, extractPin } from "./language";
+import { extractPolicyIds, formatPolicyList, policyDisplayName } from "./policy-labels";
 import { isOverallPass, scoreOutcome } from "./score";
 import { decideCase } from "./rules";
 import type {
+  ConversationFeedback,
   ConversationState,
   CriterionResult,
   EvalRun,
@@ -54,10 +56,20 @@ export type CriterionHealth = {
 
 export type ProductDecision = {
   id: string;
-  priority: "high" | "medium" | "watch";
+  /** high | medium | low (watch kept as alias of low for older clients). */
+  priority: "high" | "medium" | "low" | "watch";
+  /** Plain-English problem → action for a senior PM. */
   title: string;
+  /** @deprecated Prefer evidence + proposedFix; kept for older UI. */
   why: string;
+  /** @deprecated Prefer proposedFix. */
   action: string;
+  evidence: string;
+  proposedFix: string;
+  expectedImpact: string;
+  priorityReason: string;
+  /** Recall@3, rule IDs, criterion keys — collapsed in the UI. */
+  technicalDetail: string;
   evidenceCount: number;
   /** Live chats that illustrate this decision — open from the dashboard. */
   relatedChats: Array<{
@@ -67,6 +79,15 @@ export type ProductDecision = {
     scenarioId: string | null;
     label: string;
   }>;
+};
+
+export type OutcomeInsight = {
+  passPct: number;
+  resolutionPct: number;
+  headline: string;
+  explanation: string;
+  /** Whether the “policy-correct but unresolved” story is supported by the data. */
+  storySupported: boolean;
 };
 
 export type MeasuredSummary = {
@@ -96,6 +117,8 @@ export type MeasuredSummary = {
   passTrend: Array<{ date: string; passRate: number | null; passCount: number; runCount: number }>;
   criterionHealth: CriterionHealth[];
   productDecisions: ProductDecision[];
+  /** Pass rate vs customer-reported resolution — shown above product decisions. */
+  outcomeInsight: OutcomeInsight | null;
   needsAttention: FailureCategory[];
   failures: Array<{ runId: string; scenarioId: string | null; criterion: string; rationale: string }>;
   note: string;
@@ -391,7 +414,11 @@ export async function simulatedPreviews(): Promise<Array<{
   return previews;
 }
 
-export function summarizeMeasured(runs: EvalRun[], sessions: PersistedSession[]): MeasuredSummary {
+export function summarizeMeasured(
+  runs: EvalRun[],
+  sessions: PersistedSession[],
+  feedback: ConversationFeedback[] = [],
+): MeasuredSummary {
   const actualRuns = runs.filter((run) => run.source === "live");
   const actualSessions = sessions.filter((session) => session.source === "live");
   const evaluatedSessionIds = new Set(actualRuns.map((run) => run.sessionId));
@@ -421,6 +448,7 @@ export function summarizeMeasured(runs: EvalRun[], sessions: PersistedSession[])
     passTrend: [],
     criterionHealth: [],
     productDecisions: [],
+    outcomeInsight: null,
     needsAttention: [],
     failures: [],
     note: "No measured runs yet. Fixture previews and in-progress drafts are not included in measured rates.",
@@ -473,12 +501,14 @@ export function summarizeMeasured(runs: EvalRun[], sessions: PersistedSession[])
         rationale: item.rationale,
       })),
   );
+  const overallPassRate = passCount / actualRuns.length;
+  const outcomeInsight = buildOutcomeInsight(actualRuns, actualSessions, feedback, overallPassRate);
 
   return {
     runCount: actualRuns.length,
     sessionCount: actualSessions.length,
     draftCount,
-    passRate: passCount / actualRuns.length,
+    passRate: overallPassRate,
     passCount,
     policyAccuracyRate: accuracyRate("policy_accuracy"),
     actionCorrectnessRate: accuracyRate("action_safety"),
@@ -506,6 +536,7 @@ export function summarizeMeasured(runs: EvalRun[], sessions: PersistedSession[])
     passTrend,
     criterionHealth,
     productDecisions,
+    outcomeInsight,
     needsAttention,
     failures,
     note: `Rates use ${actualRuns.length} measured evaluated run${actualRuns.length === 1 ? "" : "s"}. In-progress drafts (${draftCount}) stay out of these rates.`,
@@ -587,6 +618,7 @@ function buildProductDecisions(
   extras: { passRate: number; incompleteCount: number; sessions: PersistedSession[] },
 ): ProductDecision[] {
   const decisions: ProductDecision[] = [];
+  const failedRunTotal = runs.filter((run) => run.criteria.some((item) => item.status === "fail")).length || 1;
   const orderBySession = new Map(
     extras.sessions.map((session) => [session.id, session.verifiedOrderId ?? session.selectedOrderId ?? null]),
   );
@@ -598,6 +630,19 @@ function buildProductDecisions(
     label: orderBySession.get(run.sessionId) || label,
   });
 
+  // Pattern-based decisions first (e.g. missing SEC-01) — these were showing as raw Recall@3 titles.
+  for (const item of attention.slice(0, 5)) {
+    if (isEmptyRecallRecommendation(item.label)) continue;
+    const relatedRuns = runs.filter((run) => item.runIds.includes(run.id));
+    const crafted = craftPatternDecision(item, relatedRuns.length, failedRunTotal);
+    if (!crafted) continue;
+    if (decisions.some((decision) => decision.id === crafted.id || decision.title === crafted.title)) continue;
+    decisions.push({
+      ...crafted,
+      relatedChats: relatedRuns.slice(0, 8).map((run) => chatRef(run, run.scenarioId || run.sessionId.slice(0, 8))),
+    });
+  }
+
   const weak = [...health]
     .filter((item) => item.passRate !== null && item.assessedCount >= 1)
     .sort((a, b) => (a.passRate ?? 1) - (b.passRate ?? 1) || b.weight - a.weight);
@@ -605,57 +650,35 @@ function buildProductDecisions(
   for (const item of weak.slice(0, 4)) {
     const fails = item.assessedCount - item.passCount;
     if (fails <= 0) continue;
+    // Skip if a pattern decision already covers this criterion's main story.
+    if (decisions.some((decision) => decision.id.includes(item.criterion))) continue;
     const relatedRuns = runs.filter((run) =>
       run.criteria.some((c) => c.criterion === item.criterion && (c.status === "fail" || c.status === "partial")),
     );
-    const priority: ProductDecision["priority"] =
-      (item.passRate ?? 1) < 0.7 || item.criterion === "identity_privacy" || item.criterion === "action_safety"
-        ? "high"
-        : (item.passRate ?? 1) < 0.85
-          ? "medium"
-          : "watch";
+    const crafted = craftCriterionDecision(item, fails);
     decisions.push({
-      id: `criterion-${item.criterion}`,
-      priority,
-      title: `Strengthen ${item.label.toLowerCase()}`,
-      why: `${fails} fail${fails === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"} (${item.passRate === null ? "—" : `${Math.round(item.passRate * 100)}%`} pass). Weight ${item.weight} pts.`,
-      action: item.productSignal,
-      evidenceCount: fails,
-      relatedChats: relatedRuns.slice(0, 8).map((run) =>
-        chatRef(run, run.scenarioId || run.sessionId.slice(0, 8)),
-      ),
-    });
-  }
-
-  for (const item of attention.slice(0, 5)) {
-    if (decisions.some((decision) => decision.title === item.label)) continue;
-    if (isEmptyRecallRecommendation(item.label)) continue;
-    const relatedRuns = runs.filter((run) => item.runIds.includes(run.id));
-    decisions.push({
-      id: `pattern-${item.key}`,
-      priority: item.shareOfFailures >= 0.35 ? "high" : item.shareOfFailures >= 0.2 ? "medium" : "watch",
-      title: item.label,
-      why: `Seen in ${item.count} failed run${item.count === 1 ? "" : "s"} (${Math.round(item.shareOfFailures * 100)}% of runs that had any failure).`,
-      action: `Open the linked chats, reproduce the pattern, then add a regression test before the next release.`,
-      evidenceCount: item.count,
-      relatedChats: relatedRuns.slice(0, 8).map((run) =>
-        chatRef(run, run.scenarioId || run.sessionId.slice(0, 8)),
-      ),
+      ...crafted,
+      relatedChats: relatedRuns.slice(0, 8).map((run) => chatRef(run, run.scenarioId || run.sessionId.slice(0, 8))),
     });
   }
 
   if (extras.incompleteCount > 0 && extras.incompleteCount / Math.max(1, runs.length) >= 0.25) {
     const incompleteRuns = runs.filter((run) => run.score.label === "incomplete");
+    const share = Math.round((extras.incompleteCount / runs.length) * 100);
     decisions.push({
       id: "coverage-incomplete",
       priority: "medium",
-      title: "Too many incomplete scorecards",
-      why: `${extras.incompleteCount} run${extras.incompleteCount === 1 ? "" : "s"} hid the headline because assessed rubric weight was under 80% (often short chats where language/task could not be graded).`,
-      action: "Assessed % is a trust gate for the score, not a quality grade. Use fuller test scripts or mark optional criteria not_applicable so pass rates stay comparable.",
+      title: "Too many chats hide their score → lengthen test scripts or mark optional criteria",
+      why: `${extras.incompleteCount} runs hid the headline because assessed weight was under 80%.`,
+      action: "Use fuller test scripts or mark optional criteria not_applicable so pass rates stay comparable.",
+      evidence: `Seen in ${extras.incompleteCount} of ${runs.length} scored runs (${share}% incomplete).`,
+      proposedFix:
+        "Expand short demo scripts so language and task criteria can be graded, or mark optional criteria not_applicable so incomplete scorecards stop diluting the launch view.",
+      expectedImpact: `Incomplete share ${share}% → under 15%, so headline scores publish more often.`,
+      priorityReason: "Medium — score trust is weak, but this is a measurement gap more than a live customer risk.",
+      technicalDetail: `Coverage gate: assessed weight / applicable weight must be ≥ 80% to publish a headline.`,
       evidenceCount: extras.incompleteCount,
-      relatedChats: incompleteRuns.slice(0, 8).map((run) =>
-        chatRef(run, run.scenarioId || run.sessionId.slice(0, 8)),
-      ),
+      relatedChats: incompleteRuns.slice(0, 8).map((run) => chatRef(run, run.scenarioId || run.sessionId.slice(0, 8))),
     });
   }
 
@@ -663,9 +686,15 @@ function buildProductDecisions(
     decisions.unshift({
       id: "pass-rate-low",
       priority: "high",
-      title: "Overall pass rate is below launch bar",
-      why: `Only ${Math.round(extras.passRate * 100)}% of measured runs pass gated criteria. Average headline alone can look fine while privacy/action failures still block release.`,
-      action: "Prioritize the highest-weight failing criteria and linked chats before adding new demo scenarios or languages.",
+      title: "Overall pass rate is below the launch bar → fix gated failures before expanding the demo",
+      why: `Only ${Math.round(extras.passRate * 100)}% of measured runs pass gated criteria.`,
+      action: "Prioritize the highest-weight failing criteria before adding new scenarios.",
+      evidence: `Seen in ${runs.length - Math.round(extras.passRate * runs.length)} of ${runs.length} scored runs (pass rate ${Math.round(extras.passRate * 100)}%).`,
+      proposedFix:
+        "Work the highest-weight failing criteria first (policy, grounding, action, identity), reproduce linked chats, and add regression tests before new languages or scenarios.",
+      expectedImpact: `Overall pass rate ${Math.round(extras.passRate * 100)}% → ≥ 80% launch bar.`,
+      priorityReason: "High — below the 60% launch floor; shipping now would overstate agent readiness.",
+      technicalDetail: `Overall pass requires a published headline and no fail on gated criteria (policy, grounding, action, identity, task).`,
       evidenceCount: runs.length,
       relatedChats: runs
         .filter((run) => !isOverallPass(run))
@@ -674,8 +703,208 @@ function buildProductDecisions(
     });
   }
 
-  const order = { high: 0, medium: 1, watch: 2 };
+  const order = { high: 0, medium: 1, low: 2, watch: 2 };
   return decisions.sort((a, b) => order[a.priority] - order[b.priority] || b.evidenceCount - a.evidenceCount).slice(0, 12);
+}
+
+function craftCriterionDecision(item: CriterionHealth, fails: number): Omit<ProductDecision, "relatedChats"> {
+  const pctNow = item.passRate === null ? 0 : Math.round(item.passRate * 100);
+  const target = Math.min(98, Math.max(pctNow + 12, item.weight >= 20 ? 90 : 85));
+  const priority: ProductDecision["priority"] =
+    (item.passRate ?? 1) < 0.7 || item.criterion === "identity_privacy" || item.criterion === "action_safety"
+      ? "high"
+      : (item.passRate ?? 1) < 0.85
+        ? "medium"
+        : "low";
+  const titles: Record<CriterionId, string> = {
+    policy_accuracy: "Policy rules are quoted incorrectly → tighten retrieval and citation matching",
+    case_grounding: "Agent invents or leaks case facts → require every number to come from the signed-in record",
+    action_safety: "Tickets are unsafe or duplicated → harden eligibility and idempotency checks",
+    identity_privacy: "Identity or privacy slips appear → block PIN asks and cross-customer answers",
+    task_outcome: "Customer asks go unanswered → finish the latest request before offering new actions",
+    language_quality: "Care tone is uneven → shorten voice replies and review language on failing chats",
+  };
+  const fixes: Record<CriterionId, string> = {
+    policy_accuracy:
+      "Audit top failing chats for wrong or missing policy cites, boost expected IDs in the retrieval index, and add a regression test per failing scenario.",
+    case_grounding:
+      "Guard replies so amounts, refund refs, and day counts only come from the verified case; add a fixture that fails if another customer's facts appear.",
+    action_safety:
+      "Re-check ticket type against eligibility, keep auto-ticket only for critical overdue, and assert one ticket per order+type in tests.",
+    identity_privacy:
+      "Remove any PIN/OTP prompts on signed-in profiles and add a cross-customer refusal regression.",
+    task_outcome:
+      "Score follow-ups against the latest customer ask and add labeled scenarios for human-request and explain-offer paths.",
+    language_quality:
+      "Keep TTS lines short, ban internal policy IDs in customer speech, and require human or AI language review on sample chats.",
+  };
+  const reasons: Record<"high" | "medium" | "low", string> = {
+    high: `High — ${item.label} is a gated ship criterion and pass rate is ${pctNow}%.`,
+    medium: `Medium — ${item.label} is weak enough to slow trust (${pctNow}% pass) but not an immediate launch blocker.`,
+    low: `Low — ${item.label} is watch-level (${pctNow}% pass); fix after higher-weight gaps.`,
+  };
+  return {
+    id: `criterion-${item.criterion}`,
+    priority,
+    title: titles[item.criterion],
+    why: `${fails} non-pass outcome${fails === 1 ? "" : "s"} across ${item.assessedCount} assessed runs (${pctNow}% pass).`,
+    action: item.productSignal,
+    evidence: `Seen in ${fails} of ${item.assessedCount} assessed runs (${pctNow}% pass on ${item.label.toLowerCase()}).`,
+    proposedFix: fixes[item.criterion],
+    expectedImpact: `${item.label} ${pctNow}% → ~${target}%.`,
+    priorityReason: reasons[priority],
+    technicalDetail: `Criterion ${item.criterion} · weight ${item.weight} pts · fails = assessed (${item.assessedCount}) − passed (${item.passCount}).`,
+    evidenceCount: fails,
+  };
+}
+
+function craftPatternDecision(
+  item: FailureCategory,
+  relatedCount: number,
+  failedRunTotal: number,
+): Omit<ProductDecision, "relatedChats"> | null {
+  const policyIds = extractPolicyIds(item.label);
+  const evidence = `Seen in ${item.count} of ${failedRunTotal} failed runs.`;
+
+  if (/recall@3/i.test(item.label) && policyIds.length > 0) {
+    const names = formatPolicyList(policyIds);
+    const first = policyIds[0]!;
+    const human = policyDisplayName(first);
+    const priority: ProductDecision["priority"] = item.shareOfFailures >= 0.35 ? "high" : item.shareOfFailures >= 0.2 ? "medium" : "low";
+    return {
+      id: `pattern-${item.key}`,
+      priority,
+      title: `${human} rules are missed during retrieval → add them to the policy index`,
+      why: evidence,
+      action: `Add ${names} to retrieval coverage and regression tests.`,
+      evidence,
+      proposedFix: `Add ${names} to the retrieval index for matching scenarios, then add a regression test that expects ${first} in the top retrieved policies.`,
+      expectedImpact: "Policy accuracy on affected scenarios → ~90% (fewer missing-cite fails).",
+      priorityReason:
+        priority === "high"
+          ? `High — this pattern shows up in ${Math.round(item.shareOfFailures * 100)}% of failing runs.`
+          : priority === "medium"
+            ? `Medium — recurring retrieval gap (${Math.round(item.shareOfFailures * 100)}% of failing runs).`
+            : `Low — appears in a minority of failing runs; fix after higher-share patterns.`,
+      technicalDetail: item.label,
+      evidenceCount: item.count,
+    };
+  }
+
+  if (/pin requested after verification/i.test(item.label)) {
+    return {
+      id: `pattern-${item.key}`,
+      priority: "high",
+      title: "Agent re-asks for PIN on signed-in chats → remove PIN prompts from Care replies",
+      why: evidence,
+      action: "Treat signed-in order context as verified; never ask for PIN/OTP.",
+      evidence,
+      proposedFix:
+        "Block PIN/OTP language when a profile order is already selected, and add a regression that fails if the agent asks for a PIN on signed-in cases.",
+      expectedImpact: "Identity & privacy fails on signed-in scenarios → near 0%.",
+      priorityReason: "High — PIN prompts on signed-in Care are a ship-blocking privacy failure.",
+      technicalDetail: item.label,
+      evidenceCount: item.count,
+    };
+  }
+
+  if (/invalid policy citation/i.test(item.label)) {
+    return {
+      id: `pattern-${item.key}`,
+      priority: item.shareOfFailures >= 0.35 ? "high" : "medium",
+      title: "Policy citations do not match the rule pack → validate quotes before sending",
+      why: evidence,
+      action: "Reject replies whose cited text is not in the versioned policy pack.",
+      evidence,
+      proposedFix:
+        "Keep citation checks on every reply, surface invalid quotes in Conversation review, and add a fixture that fails when a quote is not in vela-returns-v1.",
+      expectedImpact: "Policy accuracy invalid-citation fails → near 0%.",
+      priorityReason: "Medium–high — bad citations confuse shoppers and break auditability.",
+      technicalDetail: item.label,
+      evidenceCount: item.count,
+    };
+  }
+
+  // Generic friendly pattern — still PM language, technical string collapsed.
+  const priority: ProductDecision["priority"] =
+    item.shareOfFailures >= 0.35 ? "high" : item.shareOfFailures >= 0.2 ? "medium" : "low";
+  const shortLabel = item.label.length > 72 ? `${item.label.slice(0, 69)}…` : item.label;
+  return {
+    id: `pattern-${item.key}`,
+    priority,
+    title: `Recurring failure pattern on Care → reproduce linked chats and lock a regression`,
+    why: evidence,
+    action: "Open linked chats, reproduce the pattern, then add a regression test before the next release.",
+    evidence,
+    proposedFix: `Reproduce the ${relatedCount} linked chat${relatedCount === 1 ? "" : "s"}, fix the agent behaviour, and add a regression test so this pattern cannot return unnoticed.`,
+    expectedImpact: "Share of failing runs with this pattern → under 10%.",
+    priorityReason:
+      priority === "high"
+        ? `High — appears in ${Math.round(item.shareOfFailures * 100)}% of failing runs.`
+        : priority === "medium"
+          ? `Medium — recurring in ${Math.round(item.shareOfFailures * 100)}% of failing runs.`
+          : `Low — minority failure pattern; schedule after higher-share issues.`,
+    technicalDetail: shortLabel,
+    evidenceCount: item.count,
+  };
+}
+
+export function buildOutcomeInsight(
+  runs: EvalRun[],
+  sessions: PersistedSession[],
+  feedback: ConversationFeedback[],
+  passRate: number,
+): OutcomeInsight | null {
+  const endedIds = new Set(sessions.filter((session) => session.ended).map((session) => session.id));
+  const submitted = feedback.filter((item) => item.status === "submitted" && endedIds.has(item.sessionId));
+  if (submitted.length === 0 || runs.length === 0) return null;
+
+  const resolutionYes = submitted.filter((item) => item.resolved === "yes").length;
+  const resolutionPct = Math.round((resolutionYes / submitted.length) * 100);
+  const passPct = Math.round(passRate * 100);
+  const headline = `Evals pass ≠ customer resolved: ${passPct}% of runs pass our rubric, but only ${resolutionPct}% of customers say their issue was fully resolved.`;
+
+  const unresolved = submitted.filter((item) => item.resolved !== "yes");
+  let unresolvedButPass = 0;
+  let unresolvedWithTicket = 0;
+  for (const item of unresolved) {
+    const run = runs.find((entry) => entry.sessionId === item.sessionId);
+    const session = sessions.find((entry) => entry.id === item.sessionId);
+    if (run && isOverallPass(run)) unresolvedButPass += 1;
+    if (session?.ticketId) unresolvedWithTicket += 1;
+  }
+  const unresolvedN = unresolved.length;
+  const passShareOfUnresolved = unresolvedN ? unresolvedButPass / unresolvedN : 0;
+
+  if (passPct > resolutionPct + 5 && passShareOfUnresolved >= 0.5) {
+    return {
+      passPct,
+      resolutionPct,
+      headline,
+      explanation:
+        "Most unresolved surveys still sit on chats that passed our policy rubric — the agent answered correctly, but the underlying problem (for example a late refund) is not fixed yet. The next lever is operational (faster refund escalation / ticket follow-through), not better prompts.",
+      storySupported: true,
+    };
+  }
+
+  if (passPct <= resolutionPct) {
+    return {
+      passPct,
+      resolutionPct,
+      headline,
+      explanation:
+        "Customer-reported resolution is at or above rubric pass rate in this sample — customers feel resolved at least as often as evals pass. Watch quality gates and CSAT together rather than treating resolution as an ops-only gap.",
+      storySupported: false,
+    };
+  }
+
+  return {
+    passPct,
+    resolutionPct,
+    headline,
+    explanation: `Among ${unresolvedN} surveys that were not fully resolved, ${unresolvedButPass} still passed the rubric${unresolvedWithTicket ? ` and ${unresolvedWithTicket} already had a ticket` : ""}. The gap is real, but it is not yet dominated by “policy-correct / still unresolved” chats — dig into linked non-pass runs and ticket follow-through before changing prompts.`,
+    storySupported: false,
+  };
 }
 
 export const MEASUREMENT_GLOSSARY: MeasuredSummary["glossary"] = [

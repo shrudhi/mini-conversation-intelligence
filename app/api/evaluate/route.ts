@@ -68,7 +68,7 @@ export async function GET() {
       handoffOffered: fresh.handoffOffered,
     };
   });
-  const measured = summarizeMeasured(enrichedRuns, sessions);
+  const measured = summarizeMeasured(enrichedRuns, sessions, feedback);
   if (usingDemoPortfolio && demo) {
     measured.note = demo.note;
   }
