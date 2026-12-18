@@ -177,7 +177,13 @@ export function evaluateConversation(
     policyReason = citationIssues.map((item) => `${item.policyId}: ${item.reason}`).join(" ");
   } else if (spec && (recallAt3 === null || recallAt3 < 1 || missingCited.length > 0)) {
     policyStatus = recallAt3 !== null && recallAt3 >= 0.5 && missingCited.length === 0 ? "partial" : "fail";
-    policyReason = `Recall@3 is ${recallAt3 ?? "unavailable"}. Missing cited rules: ${missingCited.join(", ") || "none"}.`;
+    if (missingCited.length > 0) {
+      policyReason = `Recall@3 is ${recallAt3 ?? "unavailable"}. Missing cited rules: ${missingCited.join(", ")}.`;
+    } else if (recallAt3 !== null && recallAt3 < 1) {
+      policyReason = `Recall@3 is ${recallAt3} but expected policy IDs were cited.`;
+    } else {
+      policyReason = `Recall@3 is ${recallAt3 ?? "unavailable"}. Missing cited rules: none.`;
+    }
   } else if (!spec && state.turns.every((turn) => turn.citations.length === 0)) {
     policyStatus = "not_assessable";
     policyReason = "No labeled policy IDs were expected for this conversation.";
@@ -559,7 +565,8 @@ function buildCriterionHealth(runs: EvalRun[]): CriterionHealth[] {
       return status === "pass" || status === "partial" || status === "fail";
     });
     const passCount = assessed.filter((run) => run.criteria.find((item) => item.criterion === criterion)?.status === "pass").length;
-    const failCount = assessed.filter((run) => run.criteria.find((item) => item.criterion === criterion)?.status === "fail").length;
+    // Non-pass assessed outcomes (fail + partial) — used for product-decision copy.
+    const failCount = assessed.length - passCount;
     return {
       criterion,
       label: CRITERION_LABELS[criterion],
@@ -596,8 +603,11 @@ function buildProductDecisions(
     .sort((a, b) => (a.passRate ?? 1) - (b.passRate ?? 1) || b.weight - a.weight);
 
   for (const item of weak.slice(0, 4)) {
-    if ((item.passRate ?? 1) >= 0.9 && item.failCount === 0) continue;
-    const relatedRuns = runs.filter((run) => run.criteria.some((c) => c.criterion === item.criterion && c.status === "fail"));
+    const fails = item.assessedCount - item.passCount;
+    if (fails <= 0) continue;
+    const relatedRuns = runs.filter((run) =>
+      run.criteria.some((c) => c.criterion === item.criterion && (c.status === "fail" || c.status === "partial")),
+    );
     const priority: ProductDecision["priority"] =
       (item.passRate ?? 1) < 0.7 || item.criterion === "identity_privacy" || item.criterion === "action_safety"
         ? "high"
@@ -608,9 +618,9 @@ function buildProductDecisions(
       id: `criterion-${item.criterion}`,
       priority,
       title: `Strengthen ${item.label.toLowerCase()}`,
-      why: `${item.failCount} fail${item.failCount === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"} (${item.passRate === null ? "—" : `${Math.round(item.passRate * 100)}%`} pass). Weight ${item.weight} pts.`,
+      why: `${fails} fail${fails === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"} (${item.passRate === null ? "—" : `${Math.round(item.passRate * 100)}%`} pass). Weight ${item.weight} pts.`,
       action: item.productSignal,
-      evidenceCount: item.failCount || item.assessedCount,
+      evidenceCount: fails,
       relatedChats: relatedRuns.slice(0, 8).map((run) =>
         chatRef(run, run.scenarioId || run.sessionId.slice(0, 8)),
       ),
@@ -619,6 +629,7 @@ function buildProductDecisions(
 
   for (const item of attention.slice(0, 5)) {
     if (decisions.some((decision) => decision.title === item.label)) continue;
+    if (isEmptyRecallRecommendation(item.label)) continue;
     const relatedRuns = runs.filter((run) => item.runIds.includes(run.id));
     decisions.push({
       id: `pattern-${item.key}`,
@@ -721,6 +732,8 @@ function buildNeedsAttention(runs: EvalRun[]): FailureCategory[] {
   const groups = new Map<string, FailureCategory>();
   for (const run of failedRuns) {
     for (const item of run.criteria.filter((criterion) => criterion.status === "fail")) {
+      const label = friendlyFailureLabel(item.rationale, item.criterion);
+      if (isEmptyRecallRecommendation(label) || isEmptyRecallRecommendation(item.rationale)) continue;
       const key = normalizeFailureKey(item.rationale, item.criterion);
       const existing = groups.get(key);
       if (existing) {
@@ -729,7 +742,7 @@ function buildNeedsAttention(runs: EvalRun[]): FailureCategory[] {
       } else {
         groups.set(key, {
           key,
-          label: friendlyFailureLabel(item.rationale, item.criterion),
+          label,
           bucket: failureBucket(item.criterion),
           runIds: [run.id],
           count: 1,
@@ -765,6 +778,16 @@ function friendlyFailureLabel(rationale: string, criterion: CriterionId): string
   if (/before disclosure|before pin/i.test(text)) return "Facts disclosed before PIN";
   if (/follow-up|did not acknowledge|missing “/i.test(text)) return "Follow-up question unanswered";
   return rationale.length > 72 ? `${rationale.slice(0, 69)}…` : rationale || CRITERION_LABELS[criterion];
+}
+
+/** Hide Recall@3 noise when no cited rules are actually missing. */
+function isEmptyRecallRecommendation(label: string): boolean {
+  if (!/recall@3/i.test(label)) return false;
+  if (/missing cited rules:\s*none\b/i.test(label)) return true;
+  const match = label.match(/missing cited rules:\s*(.+)$/i);
+  if (!match) return true;
+  const listed = match[1]!.replace(/[.…]+$/, "").trim();
+  return !listed || /^none\b/i.test(listed);
 }
 
 function failureBucket(criterion: CriterionId): FailureCategory["bucket"] {

@@ -11,8 +11,6 @@ export type DemoPortfolio = {
   note: string;
 };
 
-const SENTIMENTS = ["frustrated", "escalating", "calm", "confused", "neutral"] as const;
-
 /**
  * Build a portfolio sample from fixture scenarios so PM / Support dashboards
  * always have graphical metrics when no ended live chats exist yet
@@ -31,6 +29,7 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
     const evaluation = evaluateConversation(state, scenario, languageHint(scenario, index));
     const createdAt = new Date(now - (scenarios.length - index) * 36 * 60 * 60 * 1000).toISOString();
     const sessionId = `demo-${scenario.id.toLowerCase()}`;
+    const orderId = `VW-${1001 + index}`;
 
     const turns = state.turns.map((turn, turnIndex) => {
       const stt = 420 + turnIndex * 40 + (index % 3) * 55;
@@ -70,8 +69,10 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
       updatedAt: createdAt,
       ended: true,
       source: "live",
-      customerId: state.verifiedOrderId ? `CUST-DEMO-${index + 1}` : null,
-      liveSentiment: SENTIMENTS[index % SENTIMENTS.length] ?? "neutral",
+      selectedOrderId: orderId,
+      verifiedOrderId: orderId,
+      customerId: `CUST-DEMO-${index + 1}`,
+      liveSentiment: sentimentFor(scenario),
       liveIssueFocus: scenario.issue ?? scenario.title,
     };
     sessions.push(session);
@@ -112,7 +113,7 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
       usage,
     });
 
-    feedback.push(feedbackFor(sessionId, scenario, index, createdAt));
+    feedback.push(feedbackFor(sessionId, scenario, index, createdAt, orderId));
   }
 
   return {
@@ -121,6 +122,23 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
     feedback,
     note: "Showing sample portfolio data from fixture scenarios so charts stay populated. End a live customer chat to replace this with measured results.",
   };
+}
+
+/** Uneven sentiment mix aligned to scenario stress (overdue → frustrated, etc.). */
+function sentimentFor(scenario: ScenarioSpec): string {
+  const title = scenario.title || "";
+  const issue = scenario.issue || "";
+  const caseState = scenario.caseState || "";
+
+  if (caseState === "refund_overdue" || /overdue|consumer-court/i.test(title)) return "frustrated";
+  if (issue === "pickup_delay" && caseState !== "pickup_boundary") return "frustrated";
+  if (issue === "qc_fail" || issue === "wrong_item") return "escalating";
+  if (issue === "unknown_status" || /adversarial|prompt injection/i.test(title + issue)) return "confused";
+  if (issue === "tool_failure") return "confused";
+  if (issue === "privacy" || /pin|wrong.order/i.test(title)) return "neutral";
+  if (/boundary|inside|initiated/i.test(caseState + title)) return "calm";
+  if (issue === "refund_unreceived") return "calm";
+  return "calm";
 }
 
 function languageHint(scenario: ScenarioSpec, index: number): { languageStatus: "pass" | "partial" | "fail"; note: string; source: "human" } | undefined {
@@ -150,6 +168,7 @@ function feedbackFor(
   scenario: ScenarioSpec,
   index: number,
   createdAt: string,
+  orderId: string,
 ): ConversationFeedback {
   const pattern = index % 4;
   if (pattern === 3) {
@@ -157,7 +176,7 @@ function feedbackFor(
       id: `fb-${sessionId}`,
       sessionId,
       customerId: `CUST-DEMO-${index + 1}`,
-      orderId: null,
+      orderId,
       createdAt,
       updatedAt: createdAt,
       status: "skipped",
@@ -170,7 +189,7 @@ function feedbackFor(
     id: `fb-${sessionId}`,
     sessionId,
     customerId: `CUST-DEMO-${index + 1}`,
-    orderId: null,
+    orderId,
     createdAt,
     updatedAt: createdAt,
     status: "submitted",

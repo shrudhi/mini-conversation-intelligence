@@ -146,41 +146,90 @@ export function buildObservability(
     run.criteria.some((item) => item.criterion === "language_quality" && item.source !== "deterministic"),
   ).length;
 
-  const qaQueue = liveRuns
+  const qaRows = liveRuns
     .map((run) => {
       const session = liveSessions.find((item) => item.id === run.sessionId);
       if (!session) return null;
-      const failed = run.criteria.find((item) => item.status === "fail");
+      const failures = run.criteria.filter((item) => item.status === "fail");
       const languageGap = run.criteria.find(
         (item) => item.criterion === "language_quality" && item.status === "not_assessable",
       );
-      if (!failed && !languageGap && isOverallPass(run)) return null;
-      const reason = failed
-        ? `${failed.criterion}: ${failed.rationale}`
-        : languageGap
-          ? "Language quality needs human or AI review"
-          : run.score.reason || "Needs supervisor review";
+      if (failures.length === 0 && !languageGap && isOverallPass(run)) return null;
+      const reasons: string[] = [];
+      for (const failed of failures) {
+        reasons.push(`${failed.criterion}: ${failed.rationale}`);
+      }
+      if (languageGap) reasons.push("Language quality needs human or AI review");
+      if (reasons.length === 0) reasons.push(run.score.reason || "Needs supervisor review");
       const priority: "high" | "medium" | "watch" =
-        session.liveSentiment === "escalating" || failed?.criterion === "action_safety"
+        session.liveSentiment === "escalating" || failures.some((item) => item.criterion === "action_safety")
           ? "high"
-          : failed
+          : failures.length > 0
             ? "medium"
             : "watch";
       return {
         sessionId: session.id,
         orderId: session.verifiedOrderId ?? session.selectedOrderId,
         scenarioId: session.scenarioId,
-        reason,
+        reasons,
         priority,
         updatedAt: session.updatedAt,
         score: run.score.headline,
       };
     })
-    .filter((item): item is NonNullable<typeof item> => Boolean(item))
-    .sort((a, b) => {
-      const rank = { high: 0, medium: 1, watch: 2 };
-      return rank[a.priority] - rank[b.priority] || b.updatedAt.localeCompare(a.updatedAt);
-    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const qaGrouped = new Map<
+    string,
+    {
+      sessionId: string;
+      orderId: string | null;
+      scenarioId: string | null;
+      reasons: string[];
+      priority: "high" | "medium" | "watch";
+      updatedAt: string;
+      score: number | null;
+    }
+  >();
+  const priorityRank = { high: 0, medium: 1, watch: 2 };
+  for (const row of qaRows) {
+    const key = row.orderId || row.sessionId;
+    const existing = qaGrouped.get(key);
+    if (!existing) {
+      qaGrouped.set(key, {
+        sessionId: row.sessionId,
+        orderId: row.orderId,
+        scenarioId: row.scenarioId,
+        reasons: [...row.reasons],
+        priority: row.priority,
+        updatedAt: row.updatedAt,
+        score: row.score,
+      });
+      continue;
+    }
+    for (const reason of row.reasons) {
+      if (!existing.reasons.includes(reason)) existing.reasons.push(reason);
+    }
+    if (priorityRank[row.priority] < priorityRank[existing.priority]) existing.priority = row.priority;
+    if (row.updatedAt > existing.updatedAt) {
+      existing.updatedAt = row.updatedAt;
+      existing.sessionId = row.sessionId;
+      existing.scenarioId = row.scenarioId;
+      existing.score = row.score;
+    }
+  }
+
+  const qaQueue = [...qaGrouped.values()]
+    .map((item) => ({
+      sessionId: item.sessionId,
+      orderId: item.orderId,
+      scenarioId: item.scenarioId,
+      reason: item.reasons.join(" · "),
+      priority: item.priority,
+      updatedAt: item.updatedAt,
+      score: item.score,
+    }))
+    .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 12);
 
   const dates = [...new Set([...volumeMap.keys(), ...latencyMap.keys()])].sort();

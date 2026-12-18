@@ -1751,7 +1751,7 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
       return status === "pass" || status === "partial" || status === "fail";
     });
     const passN = assessed.filter((run) => statusOf(run, criterion) === "pass").length;
-    const failN = assessed.filter((run) => statusOf(run, criterion) === "fail").length;
+    const failN = assessed.length - passN;
     return {
       criterion,
       label,
@@ -1779,12 +1779,16 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
       };
     });
   const productDecisions = criterionHealth
-    .filter((item) => item.failCount > 0 || (item.passRate !== null && item.passRate < 0.9))
+    .filter((item) => item.assessedCount - item.passCount > 0)
     .sort((a, b) => (a.passRate ?? 1) - (b.passRate ?? 1))
     .slice(0, 8)
     .map((item) => {
+      const fails = item.assessedCount - item.passCount;
       const related = runs
-        .filter((run) => statusOf(run, item.criterion) === "fail")
+        .filter((run) => {
+          const status = statusOf(run, item.criterion);
+          return status === "fail" || status === "partial";
+        })
         .slice(0, 8)
         .map((run) => {
           const snap = snapshots.find((entry) => entry.sessionId === run.sessionId);
@@ -1803,9 +1807,9 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
           | "medium"
           | "watch",
         title: `Strengthen ${item.label.toLowerCase()}`,
-        why: `${item.failCount} fail${item.failCount === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"}.`,
+        why: `${fails} fail${fails === 1 ? "" : "s"} across ${item.assessedCount} assessed run${item.assessedCount === 1 ? "" : "s"} (${item.passRate === null ? "—" : `${Math.round(item.passRate * 100)}%`} pass). Weight ${item.weight} pts.`,
         action: item.productSignal,
-        evidenceCount: item.failCount || item.assessedCount,
+        evidenceCount: fails,
         relatedChats: related,
       };
     });

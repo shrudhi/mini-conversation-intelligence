@@ -371,6 +371,11 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
               value={pct(ops.opsKpis.escalatingShare)}
               label="Escalating / frustrated share"
               tip="Share of conversations with escalating or frustrated live tone. Watch if above ~30% of volume."
+              warning={
+                ops.opsKpis.escalatingShare !== null && ops.opsKpis.escalatingShare > 0.3
+                  ? "Above 30% threshold: review empathy policy and auto-ticket rules"
+                  : null
+              }
             />
             <StripStat
               value={pct(feedback.responseRate)}
@@ -428,7 +433,17 @@ function Kpi({ label, value, hint, tip }: { label: string; value: string; hint?:
   );
 }
 
-function StripStat({ value, label, tip }: { value: string; label: string; tip: string }) {
+function StripStat({
+  value,
+  label,
+  tip,
+  warning,
+}: {
+  value: string;
+  label: string;
+  tip: string;
+  warning?: string | null;
+}) {
   return (
     <div>
       <strong>{value}</strong>
@@ -436,6 +451,7 @@ function StripStat({ value, label, tip }: { value: string; label: string; tip: s
         {label}
         <InfoTip text={tip} />
       </span>
+      {warning ? <span className="obs-warn-chip">{warning}</span> : null}
     </div>
   );
 }
