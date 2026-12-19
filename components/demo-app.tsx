@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { HumanDesk } from "@/components/human-desk";
 import { LandingPage, type LandingCard } from "@/components/landing-page";
 import { SupportQaDashboard } from "@/components/pm-dashboard";
 import { PmObservability } from "@/components/pm-observability";
@@ -8,12 +9,12 @@ import { PmSettings } from "@/components/pm-settings";
 import { SiteFooter } from "@/components/site-footer";
 import { VoiceAgent } from "@/components/voice-agent";
 
-type View = "landing" | "support" | "pm" | "qa" | "settings";
+type View = "landing" | "support" | "desk" | "pm" | "qa" | "settings";
 
 function viewFromSearch(): View | null {
   if (typeof window === "undefined") return null;
   const value = new URLSearchParams(window.location.search).get("view");
-  if (value === "support" || value === "pm" || value === "qa" || value === "settings") return value;
+  if (value === "support" || value === "desk" || value === "pm" || value === "qa" || value === "settings") return value;
   return null;
 }
 
@@ -31,6 +32,7 @@ export function DemoApp() {
   }, []);
 
   useEffect(() => {
+    if (view !== "landing") return;
     void fetch("/api/status")
       .then((response) => response.json())
       .then((payload: { cards?: LandingCard[] }) => {
@@ -38,7 +40,7 @@ export function DemoApp() {
         setLoading(false);
       })
       .catch(() => setLoading(false));
-  }, []);
+  }, [view]);
 
   function openSupport() {
     if (view === "landing") {
@@ -63,6 +65,13 @@ export function DemoApp() {
       <nav className="landing-links dark" aria-label="Primary">
         <button type="button" className={active === "support" ? "landing-link active" : "landing-link"} onClick={openSupport}>
           Customer support
+        </button>
+        <button
+          type="button"
+          className={active === "desk" ? "landing-link active" : "landing-link"}
+          onClick={() => setView("desk")}
+        >
+          Human desk
         </button>
         <button
           type="button"
@@ -101,6 +110,7 @@ export function DemoApp() {
           loading={loading}
           onSelectCustomer={selectCustomer}
           onOpenSupport={openSupport}
+          onOpenDesk={() => setView("desk")}
           onOpenDashboard={() => setView("pm")}
           onOpenSupportQa={() => setView("qa")}
           onOpenSettings={() => setView("settings")}
@@ -134,6 +144,28 @@ export function DemoApp() {
         </div>
       ) : null}
 
+      {view === "desk" ? (
+        <div className="app-shell">
+          <header className="app-nav">
+            <div className="wrap app-nav-inner">
+              <button type="button" className="landing-brand dark" onClick={() => setView("landing")}>
+                VELAWEAR
+              </button>
+              <Nav active="desk" />
+            </div>
+          </header>
+          <main className="page wrap">
+            <HumanDesk
+              onOpenConversation={(sessionId) => {
+                setFocusSession(sessionId);
+                setView("qa");
+              }}
+            />
+          </main>
+          <SiteFooter dark />
+        </div>
+      ) : null}
+
       {view === "pm" ? (
         <div className="app-shell">
           <header className="app-nav">
@@ -145,7 +177,7 @@ export function DemoApp() {
             </div>
           </header>
           <main className="page wrap">
-            <PmObservability onOpenSupportQa={() => setView("qa")} />
+            <PmObservability onOpenSupportQa={() => setView("qa")} onOpenDesk={() => setView("desk")} />
           </main>
           <SiteFooter dark />
         </div>

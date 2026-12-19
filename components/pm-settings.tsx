@@ -10,15 +10,29 @@ import {
   type ResponseLength,
 } from "@/lib/agent-settings";
 
+type FlowModule = {
+  id: string;
+  name: string;
+  goal: string;
+  instructions: string;
+  requiredInfo: string[];
+  allowedActions: string[];
+  exitCondition: string;
+};
+
 type SettingsPayload = {
   settings: AgentStyleSettings;
   capabilities: AgentSettingsCapabilities;
+  conversationFlow?: FlowModule[];
+  lockedPolicy?: string[];
   error?: string;
 };
 
 export function PmSettings() {
   const [settings, setSettings] = useState<AgentStyleSettings>(defaultAgentSettings());
   const [capabilities, setCapabilities] = useState<AgentSettingsCapabilities | null>(null);
+  const [conversationFlow, setConversationFlow] = useState<FlowModule[]>([]);
+  const [lockedPolicy, setLockedPolicy] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -46,6 +60,8 @@ export function PmSettings() {
       }
       setSettings(payload.settings);
       setCapabilities(payload.capabilities);
+      setConversationFlow(payload.conversationFlow ?? []);
+      setLockedPolicy(payload.lockedPolicy ?? []);
     } catch {
       setError("Settings could not be loaded.");
     } finally {
@@ -70,6 +86,8 @@ export function PmSettings() {
       }
       setSettings(payload.settings);
       setCapabilities(payload.capabilities);
+      setConversationFlow(payload.conversationFlow ?? conversationFlow);
+      setLockedPolicy(payload.lockedPolicy ?? lockedPolicy);
       setMessage("Saved. New conversations will use these settings. Open chats keep their original style.");
     } catch {
       setError("Settings were not saved.");
@@ -302,6 +320,44 @@ export function PmSettings() {
             </div>
           </section>
         </div>
+      ) : null}
+
+      {!loading && conversationFlow.length > 0 ? (
+        <section className="panel pm-flow-panel">
+          <div className="panel-head">
+            <h2>Conversation flow</h2>
+            <p>Read-only Care modules. Style settings cannot change these steps or the locked policy layer.</p>
+          </div>
+          <ol className="pm-flow-steps">
+            {conversationFlow.map((module, index) => (
+              <li key={module.id} className="pm-flow-step">
+                <span className="pm-flow-index">{index + 1}</span>
+                <div>
+                  <strong>{module.name}</strong>
+                  <p>
+                    <span className="pm-decision-field">Goal</span> {module.goal}
+                  </p>
+                  <p>
+                    <span className="pm-decision-field">Exit</span> {module.exitCondition}
+                  </p>
+                  <p className="muted tiny">
+                    Required: {module.requiredInfo.join(", ")} · Actions: {module.allowedActions.join(", ")}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {lockedPolicy.length > 0 ? (
+            <details className="pm-decision-tech">
+              <summary>Locked policy & safety</summary>
+              <ul className="case-study-bullets">
+                {lockedPolicy.map((rule) => (
+                  <li key={rule}>{rule}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </section>
       ) : null}
 
       <div className="actions pm-settings-actions">

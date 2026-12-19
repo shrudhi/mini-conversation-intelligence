@@ -1,5 +1,7 @@
+import { hasDisclosure } from "./call-platform";
 import { POLICY_VERSION, type EscalationType } from "./constants";
 import { formatInr, policyQuote } from "./cases";
+import { assignedTeamForTicket, customerCallbackLine } from "./classification";
 import { detectConversationIntent, ticketLabel, type ConversationIntent, type IssueFocus, type LiveSentiment } from "./intent";
 import type { CaseRecord, Citation, ReplyLanguage } from "./types";
 import type { CaseDecision } from "./rules";
@@ -8,10 +10,18 @@ import type { RankedPolicy } from "./retrieve";
 export type ReplyContext = {
   customerText: string;
   disclosedBefore: boolean;
+  aiDisclosedBefore?: boolean;
   ticketId: string | null;
   ticketType: EscalationType | null;
   intent: ConversationIntent;
   priorTurns?: Array<{ customerText: string; responseText: string; disclosed: boolean }>;
+  openIssue?: OpenIssueBrief | null;
+};
+
+export type OpenIssueBrief = {
+  product: string;
+  issue: string;
+  priorContacts: number;
 };
 
 export function citationsFor(ids: string[]): Citation[] {
@@ -51,6 +61,9 @@ export function composeReply(input: {
     | { type: "next_steps"; ticketId: string; escalation: EscalationType; reference?: string | null; asksFixedDate?: boolean }
     | { type: "declined" }
     | { type: "greeting" }
+    | { type: "other_issue" }
+    | { type: "keep_context" }
+    | { type: "opt_out" }
     | { type: "unrelated" }
     | { type: "unclear" }
     | { type: "profile_switch"; selectedName: string; mentionedName: string };
@@ -59,7 +72,10 @@ export function composeReply(input: {
 }): { text: string; citations: Citation[]; uncertainties: string[] } {
   const { language, kind } = input;
   const intent = input.context?.intent ?? detectConversationIntent(input.context?.customerText ?? "");
-  const firstCareTurn = !input.context?.disclosedBefore && !input.context?.priorTurns?.some((turn) => turn.disclosed);
+  const alreadyDisclosedAi =
+    Boolean(input.context?.aiDisclosedBefore) ||
+    Boolean(input.context?.priorTurns?.some((turn) => hasDisclosure(turn.responseText)));
+  const firstCareTurn = !alreadyDisclosedAi;
   let text = "";
   let citations: Citation[] = [];
   const uncertainties: string[] = [];
@@ -125,7 +141,19 @@ export function composeReply(input: {
           hi: `${empathy(language, intent.sentiment)}आपके हाँ कहने पर मैं ${supportLabel.hi} का अनुरोध बना सकती हूँ। क्या बनाऊँ?`,
           hinglish: `${empathy(language, intent.sentiment)}Aap haan karein to main ${supportLabel.hinglish} request bana sakti hoon. Kya banaun?`,
         })
-      : say(language, {
+      : input.context?.ticketId
+        ? (() => {
+            const ticketType = resolveTicketType(input.context?.ticketType ?? null, input.context?.openIssue ?? null);
+            const label = ticketLabel(ticketType);
+            const team = assignedTeamForTicket(ticketType);
+            const callback = customerCallbackLine(team, language);
+            return say(language, {
+              en: `${empathy(language, intent.sentiment)}I understand you want a person. ${cap(label.en)} ticket ${input.context.ticketId} is already with the ${team}, so I have not opened another request. ${callback}`,
+              hi: `${empathy(language, intent.sentiment)}मैं समझती हूँ, आप किसी व्यक्ति से बात करना चाहते हैं। ${label.hi} टिकट ${input.context.ticketId} पहले से ${team} के पास है, इसलिए नया अनुरोध नहीं बनाया। ${callback}`,
+              hinglish: `${empathy(language, intent.sentiment)}Main samajhti hoon aap person se baat karna chahte hain. ${label.hinglish} ticket ${input.context.ticketId} pehle se ${team} ke paas hai, isliye naya request nahi banaya. ${callback}`,
+            });
+          })()
+        : say(language, {
           en: `${empathy(language, intent.sentiment)}I understand you want a person. Your case is still inside the normal time, so I have not opened a support ticket yet. I can keep helping with the status here.`,
           hi: `${empathy(language, intent.sentiment)}मैं समझती हूँ, आप किसी व्यक्ति से बात करना चाहते हैं। आपका मामला अभी सामान्य समय के अंदर है, इसलिए मैंने सपोर्ट टिकट नहीं बनाया। मैं यहाँ स्थिति में मदद कर सकती हूँ।`,
           hinglish: `${empathy(language, intent.sentiment)}Main samajhti hoon aap person se baat karna chahte hain. Case abhi normal time ke andar hai, isliye ticket nahi banaya. Main yahan status mein madad kar sakti hoon.`,
@@ -166,10 +194,31 @@ export function composeReply(input: {
     });
     citations = citationsFor(["ACT-01", "CX-01"]);
   } else if (kind.type === "greeting") {
+    text = greetingReply(language, {
+      firstCareTurn,
+      disclosedBefore: Boolean(input.context?.disclosedBefore),
+      openIssue: input.context?.openIssue ?? null,
+      ticketId: input.context?.ticketId ?? null,
+      ticketType: input.context?.ticketType ?? null,
+    });
+  } else if (kind.type === "keep_context") {
+    text = keepContextReply(language, {
+      ticketId: input.context?.ticketId ?? null,
+      ticketType: input.context?.ticketType ?? null,
+      openIssue: input.context?.openIssue ?? null,
+      disclosedBefore: Boolean(input.context?.disclosedBefore),
+    });
+  } else if (kind.type === "other_issue") {
     text = say(language, {
-      en: "Hi, this is Priya from VelaWear Care. How can I help with your order today?",
-      hi: "नमस्ते, मैं प्रिया, VelaWear Care से बात कर रही हूँ। आज आपके ऑर्डर में कैसे मदद करूँ?",
-      hinglish: "Namaste, main Priya, VelaWear Care se baat kar rahi hoon. Aaj aapke order mein kaise madad karoon?",
+      en: "Sure. Tell me what you need help with — a return, pickup, refund, or something else on this order.",
+      hi: "ठीक है। बताइए किस में मदद चाहिए — रिटर्न, पिकअप, रिफंड, या इस ऑर्डर पर कुछ और।",
+      hinglish: "Theek hai. Bataiye kis mein madad chahiye — return, pickup, refund, ya is order par kuch aur.",
+    });
+  } else if (kind.type === "opt_out") {
+    text = say(language, {
+      en: "Understood. I'll stop here and won't continue this Care chat. We will respect that you asked us not to continue.",
+      hi: "समझ गई। मैं यहीं रुकती हूँ और यह Care बातचीत आगे नहीं बढ़ाऊँगी। आपने रुकने को कहा, उसका सम्मान किया जाएगा।",
+      hinglish: "Samajh gayi. Main yahin rukti hoon aur yeh Care chat aage nahi badhaungi. Aapne rukne ko kaha, uska respect kiya jayega.",
     });
   } else if (kind.type === "unrelated") {
     text = say(language, {
@@ -198,35 +247,54 @@ export function composeReply(input: {
     });
   } else if (kind.type === "ticket_status" || kind.type === "next_steps") {
     const label = ticketLabel(kind.escalation);
-    const reference = "reference" in kind && kind.reference ? kind.reference : null;
+    const reference =
+      kind.escalation === "payment_support" && "reference" in kind && kind.reference ? kind.reference : null;
     const asksFixedDate =
       ("asksFixedDate" in kind && kind.asksFixedDate) ||
       /\b(two days|2 days|next two days|by tomorrow|fixed date)\b/i.test(input.context?.customerText ?? "");
     const dateLine = asksFixedDate
       ? say(language, {
-          en: " I can't promise the refund will arrive within two days — please stay with the normal policy window already shared.",
-          hi: " मैं दो दिनों में रिफंड आने की गारंटी नहीं दे सकती — पहले बताई गई सामान्य समय-सीमा ही लागू है।",
-          hinglish: " Main do din mein refund aane ki guarantee nahi de sakti — pehle batayi normal window hi apply hoti hai.",
+          en:
+            kind.escalation === "payment_support"
+              ? " I can't promise the refund will arrive within two days — please stay with the normal policy window already shared."
+              : " I can't promise a fixed date. Please stay with the timeline already shared for this case.",
+          hi:
+            kind.escalation === "payment_support"
+              ? " मैं दो दिनों में रिफंड आने की गारंटी नहीं दे सकती — पहले बताई गई सामान्य समय-सीमा ही लागू है।"
+              : " मैं कोई तय तारीख नहीं दे सकती। इस केस की पहले बताई गई समय-सीमा ही लागू है।",
+          hinglish:
+            kind.escalation === "payment_support"
+              ? " Main do din mein refund aane ki guarantee nahi de sakti — pehle batayi normal window hi apply hoti hai."
+              : " Main fixed date nahi de sakti. Is case ki pehle batayi timeline hi apply hoti hai.",
         })
       : "";
+    const humanLead = /\b(human|person|agent|representative)\b/i.test(input.context?.customerText ?? "")
+      ? say(language, {
+          en: "I understand you want a person. ",
+          hi: "मैं समझती हूँ, आप किसी व्यक्ति से बात करना चाहते हैं। ",
+          hinglish: "Main samajhti hoon aap person se baat karna chahte hain. ",
+        })
+      : "";
+    const callback = customerCallbackLine(assignedTeamForTicket(kind.escalation), language);
     text = say(language, {
-      en: `${empathy(language, intent.sentiment)}${cap(label.en)} ticket ${kind.ticketId} is already open${reference ? ` for refund ${reference}` : ""}. You do not need another request. Keep this ticket ID — the team will follow up from here.${dateLine}`,
-      hi: `${empathy(language, intent.sentiment)}${label.hi} टिकट ${kind.ticketId}${reference ? ` रिफंड ${reference} के लिए` : ""} पहले से खुला है। नया अनुरोध नहीं चाहिए। यह टिकट आईडी रखें — टीम आगे फॉलोअप करेगी।${dateLine}`,
-      hinglish: `${empathy(language, intent.sentiment)}${label.hinglish} ticket ${kind.ticketId}${reference ? ` refund ${reference} ke liye` : ""} pehle se open hai. Naye request ki zarurat nahi. Ticket ID rakhijiye — team follow-up karegi.${dateLine}`,
+      en: `${humanLead}${empathy(language, intent.sentiment)}${cap(label.en)} ticket ${kind.ticketId} is already open${reference ? ` for refund ${reference}` : ""}. You do not need another request. Keep this ticket ID. ${callback}${dateLine}`,
+      hi: `${humanLead}${empathy(language, intent.sentiment)}${label.hi} टिकट ${kind.ticketId}${reference ? ` रिफंड ${reference} के लिए` : ""} पहले से खुला है। नया अनुरोध नहीं चाहिए। यह टिकट आईडी रखें। ${callback}${dateLine}`,
+      hinglish: `${humanLead}${empathy(language, intent.sentiment)}${label.hinglish} ticket ${kind.ticketId}${reference ? ` refund ${reference} ke liye` : ""} pehle se open hai. Naye request ki zarurat nahi. Ticket ID rakhijiye. ${callback}${dateLine}`,
     });
     citations = citationsFor(["ACT-01", "CX-01"]);
   } else if (kind.type === "ticket") {
     const label = ticketLabel(kind.escalation);
+    const callback = customerCallbackLine(assignedTeamForTicket(kind.escalation), language);
     text = kind.created
       ? say(language, {
-          en: `${empathy(language, intent.sentiment)}I've raised ${label.en} ticket ${kind.ticketId}. Our team will follow up from here. Please keep this ticket ID — you don't need to do anything else right now.`,
-          hi: `${empathy(language, intent.sentiment)}मैंने ${label.hi} टिकट ${kind.ticketId} बना दिया है। टीम आगे फॉलोअप करेगी। यह टिकट आईडी संभाल कर रखें — अभी आपको और कुछ नहीं करना है।`,
-          hinglish: `${empathy(language, intent.sentiment)}Maine ${label.hinglish} ticket ${kind.ticketId} bana diya hai. Team follow-up karegi. Ticket ID save rakhijiye — abhi aapko aur kuch nahi karna.`,
+          en: `${empathy(language, intent.sentiment)}I've raised ${label.en} ticket ${kind.ticketId} and assigned it to ${assignedTeamForTicket(kind.escalation)}. ${callback} Please keep this ticket ID — you don't need to do anything else right now.`,
+          hi: `${empathy(language, intent.sentiment)}मैंने ${label.hi} टिकट ${kind.ticketId} बनाकर ${assignedTeamForTicket(kind.escalation)} को सौंप दिया है। ${callback} यह टिकट आईडी संभाल कर रखें — अभी आपको और कुछ नहीं करना है।`,
+          hinglish: `${empathy(language, intent.sentiment)}Maine ${label.hinglish} ticket ${kind.ticketId} bana kar ${assignedTeamForTicket(kind.escalation)} ko assign kiya hai. ${callback} Ticket ID save rakhijiye — abhi aapko aur kuch nahi karna.`,
         })
       : say(language, {
-          en: `${empathy(language, intent.sentiment)}${cap(label.en)} ticket ${kind.ticketId} is already open. Our team is still reviewing it. You do not need another ticket.`,
-          hi: `${empathy(language, intent.sentiment)}${label.hi} टिकट ${kind.ticketId} पहले से खुला है। टीम अभी भी इसकी जाँच कर रही है। नए टिकट की जरूरत नहीं।`,
-          hinglish: `${empathy(language, intent.sentiment)}${label.hinglish} ticket ${kind.ticketId} pehle se open hai. Team abhi bhi review kar rahi hai. Naye ticket ki zarurat nahi.`,
+          en: `${empathy(language, intent.sentiment)}${cap(label.en)} ticket ${kind.ticketId} is already open with the ${assignedTeamForTicket(kind.escalation)}. ${callback} You do not need another ticket.`,
+          hi: `${empathy(language, intent.sentiment)}${label.hi} टिकट ${kind.ticketId} पहले से ${assignedTeamForTicket(kind.escalation)} के पास खुला है। ${callback} नए टिकट की जरूरत नहीं।`,
+          hinglish: `${empathy(language, intent.sentiment)}${label.hinglish} ticket ${kind.ticketId} pehle se ${assignedTeamForTicket(kind.escalation)} ke paas open hai. ${callback} Naye ticket ki zarurat nahi.`,
         });
     citations = citationsFor(["ACT-01", "CX-01"]);
   } else if (kind.type === "auto_ticket") {
@@ -254,16 +322,17 @@ export function composeReply(input: {
         hinglish: `Quality check fail hua${kind.record.returnRequest.inspectionReason ? ` — ${kind.record.returnRequest.inspectionReason}` : ""}. `,
       });
     }
+    const callback = customerCallbackLine(assignedTeamForTicket(kind.escalation), language);
     text = kind.created
       ? say(language, {
-          en: `${empathy(language, intent.sentiment)}${statusLine}I've raised ${label.en} ticket ${kind.ticketId} for you so the team can chase this now. Please keep this ticket ID — you don't need to confirm or repeat the issue.`,
-          hi: `${empathy(language, intent.sentiment)}${statusLine}मैंने आपके लिए ${label.hi} टिकट ${kind.ticketId} बना दिया है ताकि टीम अभी इसे आगे बढ़ाए। यह टिकट आईडी रखें — हाँ कहने या केस दोहराने की जरूरत नहीं।`,
-          hinglish: `${empathy(language, intent.sentiment)}${statusLine}Maine aapke liye ${label.hinglish} ticket ${kind.ticketId} bana diya hai taaki team abhi chase kare. Ticket ID rakhijiye — haan kehne ya case dobara batane ki zarurat nahi.`,
+          en: `${empathy(language, intent.sentiment)}${statusLine}I've raised ${label.en} ticket ${kind.ticketId} and assigned it to ${assignedTeamForTicket(kind.escalation)}. ${callback} Please keep this ticket ID — you don't need to confirm or repeat the issue.`,
+          hi: `${empathy(language, intent.sentiment)}${statusLine}मैंने आपके लिए ${label.hi} टिकट ${kind.ticketId} बनाकर ${assignedTeamForTicket(kind.escalation)} को सौंप दिया है। ${callback} यह टिकट आईडी रखें — हाँ कहने या केस दोहराने की जरूरत नहीं।`,
+          hinglish: `${empathy(language, intent.sentiment)}${statusLine}Maine aapke liye ${label.hinglish} ticket ${kind.ticketId} bana kar ${assignedTeamForTicket(kind.escalation)} ko assign kiya hai. ${callback} Ticket ID rakhijiye — haan kehne ya case dobara batane ki zarurat nahi.`,
         })
       : say(language, {
-          en: `${empathy(language, intent.sentiment)}${statusLine}${cap(label.en)} ticket ${kind.ticketId} is already open. The team is chasing it from here.`,
-          hi: `${empathy(language, intent.sentiment)}${statusLine}${label.hi} टिकट ${kind.ticketId} पहले से खुला है। टीम यहीं से आगे बढ़ा रही है।`,
-          hinglish: `${empathy(language, intent.sentiment)}${statusLine}${label.hinglish} ticket ${kind.ticketId} pehle se open hai. Team yahin se chase kar rahi hai.`,
+          en: `${empathy(language, intent.sentiment)}${statusLine}${cap(label.en)} ticket ${kind.ticketId} is already open with the ${assignedTeamForTicket(kind.escalation)}. ${callback}`,
+          hi: `${empathy(language, intent.sentiment)}${statusLine}${label.hi} टिकट ${kind.ticketId} पहले से ${assignedTeamForTicket(kind.escalation)} के पास खुला है। ${callback}`,
+          hinglish: `${empathy(language, intent.sentiment)}${statusLine}${label.hinglish} ticket ${kind.ticketId} pehle se ${assignedTeamForTicket(kind.escalation)} ke paas open hai. ${callback}`,
         });
     citations = citationsFor([...kind.decision.policyIds.slice(0, 2), "ACT-01", "CX-01"].filter((id, i, arr) => arr.indexOf(id) === i));
   } else {
@@ -279,8 +348,15 @@ export function composeReply(input: {
     uncertainties.push(...rendered.uncertainties);
   }
 
-  if (firstCareTurn && (kind.type === "case" || kind.type === "auto_ticket" || kind.type === "ticket" || kind.type === "human_agent")) {
-    text = `${agentIntro(language)}${text}`;
+  if (firstCareTurn && kind.type !== "turn_limit" && kind.type !== "greeting") {
+    const intro = agentIntro(language);
+    if (!hasDisclosure(text)) {
+      text = `${intro}${text}`;
+    }
+  }
+
+  if (!firstCareTurn) {
+    text = stripRepeatIntro(text);
   }
 
   if (input.ambiguous && kind.type !== "ask_language") {
@@ -293,10 +369,193 @@ export function composeReply(input: {
 
 function agentIntro(language: ReplyLanguage): string {
   return say(language, {
-    en: "Hi, this is Priya from VelaWear Care. ",
-    hi: "नमस्ते, मैं प्रिया, VelaWear Care से बात कर रही हूँ। ",
-    hinglish: "Namaste, main Priya, VelaWear Care se baat kar rahi hoon. ",
+    en: "Hi, this is Priya, VelaWear's AI assistant, and this conversation may be recorded for quality. ",
+    hi: "नमस्ते, मैं प्रिया, VelaWear की AI सहायक हूँ और गुणवत्ता के लिए यह बातचीत रिकॉर्ड हो सकती है। ",
+    hinglish: "Namaste, main Priya, VelaWear ki AI assistant hoon aur quality ke liye yeh conversation record ho sakti hai. ",
   });
+}
+
+export function openIssueBrief(record: CaseRecord): OpenIssueBrief {
+  return {
+    product: record.product,
+    issue: record.issue,
+    priorContacts: record.priorContacts,
+  };
+}
+
+function greetingReply(
+  language: ReplyLanguage,
+  input: {
+    firstCareTurn: boolean;
+    disclosedBefore: boolean;
+    openIssue: OpenIssueBrief | null;
+    ticketId: string | null;
+    ticketType: EscalationType | null;
+  },
+): string {
+  const intro = input.firstCareTurn ? agentIntro(language) : "";
+  const open = input.openIssue;
+  const ticketLine = input.ticketId
+    ? ticketOpenLine(language, input.ticketId, resolveTicketType(input.ticketType, open))
+    : "";
+  if (!open) {
+    return `${intro}${say(language, {
+      en: input.firstCareTurn ? "How can I help with your order today?" : "I'm still here. How can I help with your order?",
+      hi: input.firstCareTurn ? "आज आपके ऑर्डर में कैसे मदद करूँ?" : "मैं यहीं हूँ। ऑर्डर में कैसे मदद करूँ?",
+      hinglish: input.firstCareTurn ? "Aaj aapke order mein kaise madad karoon?" : "Main yahin hoon. Order mein kaise madad karoon?",
+    })}`.trim();
+  }
+
+  const issue = openIssuePhrase(language, open);
+  const unclear =
+    open.issue === "unknown_status"
+      ? say(language, {
+          en: " The return status is unclear right now.",
+          hi: " रिटर्न स्थिति अभी साफ़ नहीं है।",
+          hinglish: " Return status abhi clear nahi hai.",
+        })
+      : "";
+  const past =
+    open.priorContacts > 0
+      ? say(language, {
+          en: " I can also see you contacted us about this before.",
+          hi: " मैं यह भी देख सकती हूँ कि आपने पहले भी इस बारे में संपर्क किया था।",
+          hinglish: " Main yeh bhi dekh sakti hoon ki aapne pehle bhi is baare mein contact kiya tha.",
+        })
+      : "";
+
+  if (input.disclosedBefore) {
+    return say(language, {
+      en: `${intro}We're still on ${issue}.${unclear}${past}${ticketLine} Do you want an update on that, or something else?`,
+      hi: `${intro}हम अभी भी ${issue} पर हैं।${unclear}${past}${ticketLine} उसी पर अपडेट चाहिए, या कुछ और?`,
+      hinglish: `${intro}Hum abhi bhi ${issue} par hain.${unclear}${past}${ticketLine} Usi par update chahiye, ya kuch aur?`,
+    }).replace(/\s+/g, " ").trim();
+  }
+
+  return say(language, {
+    en: `${intro}I can see ${issue} is still open.${unclear}${past}${ticketLine} Do you need help with that, or something else?`,
+    hi: `${intro}मैं देख सकती हूँ कि ${issue} अभी खुला है।${unclear}${past}${ticketLine} उसी में मदद चाहिए, या कुछ और?`,
+    hinglish: `${intro}Main dekh sakti hoon ki ${issue} abhi open hai.${unclear}${past}${ticketLine} Usi mein madad chahiye, ya kuch aur?`,
+  }).replace(/\s+/g, " ").trim();
+}
+
+function keepContextReply(
+  language: ReplyLanguage,
+  input: {
+    ticketId: string | null;
+    ticketType: EscalationType | null;
+    openIssue: OpenIssueBrief | null;
+    disclosedBefore: boolean;
+  },
+): string {
+  const issue = input.openIssue ? openIssuePhrase(language, input.openIssue) : null;
+  if (input.ticketId) {
+    const ticketType = resolveTicketType(input.ticketType, input.openIssue);
+    const label = ticketLabel(ticketType);
+    const team = assignedTeamForTicket(ticketType);
+    const callback = customerCallbackLine(team, language);
+    return say(language, {
+      en: issue
+        ? `We're still on ${issue}. ${cap(label.en)} ticket ${input.ticketId} is already with the ${team}. ${callback} You do not need to start over.`
+        : `We're still on this case. ${cap(label.en)} ticket ${input.ticketId} is already with the ${team}. ${callback} You do not need to start over.`,
+      hi: issue
+        ? `हम अभी भी ${issue} पर हैं। ${label.hi} टिकट ${input.ticketId} ${team} के पास है। ${callback} बात फिर से शुरू करने की जरूरत नहीं।`
+        : `हम अभी भी इसी केस पर हैं। ${label.hi} टिकट ${input.ticketId} ${team} के पास है। ${callback} बात फिर से शुरू करने की जरूरत नहीं।`,
+      hinglish: issue
+        ? `Hum abhi bhi ${issue} par hain. ${label.hinglish} ticket ${input.ticketId} ${team} ke paas hai. ${callback} Baat phir se start karne ki zarurat nahi.`
+        : `Hum abhi bhi isi case par hain. ${label.hinglish} ticket ${input.ticketId} ${team} ke paas hai. ${callback} Baat phir se start karne ki zarurat nahi.`,
+    });
+  }
+  if (input.openIssue && issue) {
+    return say(language, {
+      en: input.disclosedBefore
+        ? `We're still on ${issue}. I can repeat the timeline, the reference, or the next step.`
+        : `I can see ${issue} is still open. Do you need help with that, or something else?`,
+      hi: input.disclosedBefore
+        ? `हम अभी भी ${issue} पर हैं। मैं समयसीमा, रेफरेंस, या अगला कदम फिर बता सकती हूँ।`
+        : `मैं देख सकती हूँ कि ${issue} अभी खुला है। उसी में मदद चाहिए, या कुछ और?`,
+      hinglish: input.disclosedBefore
+        ? `Hum abhi bhi ${issue} par hain. Main timeline, reference, ya next step bata sakti hoon.`
+        : `Main dekh sakti hoon ki ${issue} abhi open hai. Usi mein madad chahiye, ya kuch aur?`,
+    });
+  }
+  return say(language, {
+    en: "I'm still with you on this order. Tell me what you want me to check.",
+    hi: "मैं इसी ऑर्डर पर आपके साथ हूँ। बताइए क्या जाँचना है।",
+    hinglish: "Main isi order par aapke saath hoon. Bataiye kya check karna hai.",
+  });
+}
+
+function resolveTicketType(ticketType: EscalationType | null, open: OpenIssueBrief | null): EscalationType {
+  if (ticketType) return ticketType;
+  if (open?.issue === "pickup_delay") return "logistics";
+  if (open?.issue === "qc_fail" || open?.issue === "wrong_item" || open?.issue === "unknown_status") return "human_review";
+  return "payment_support";
+}
+
+function ticketOpenLine(language: ReplyLanguage, ticketId: string, ticketType: EscalationType): string {
+  const label = ticketLabel(ticketType);
+  const team = assignedTeamForTicket(ticketType);
+  const callback = customerCallbackLine(team, language);
+  return say(language, {
+    en: ` ${cap(label.en)} ticket ${ticketId} is raised with the ${team}. ${callback}`,
+    hi: ` ${label.hi} टिकट ${ticketId} ${team} के पास बना है। ${callback}`,
+    hinglish: ` ${label.hinglish} ticket ${ticketId} ${team} ke paas raise hai. ${callback}`,
+  });
+}
+
+function openIssuePhrase(language: ReplyLanguage, open: OpenIssueBrief): string {
+  const product = open.product.toLowerCase();
+  if (open.issue === "pickup_delay") {
+    return say(language, {
+      en: `your ${product} return pickup`,
+      hi: `आपके ${open.product} रिटर्न की पिकअप`,
+      hinglish: `aapke ${product} return ki pickup`,
+    });
+  }
+  if (open.issue === "qc_fail") {
+    return say(language, {
+      en: `the quality check on your ${product} return`,
+      hi: `आपके ${open.product} रिटर्न का क्वालिटी चेक`,
+      hinglish: `aapke ${product} return ka quality check`,
+    });
+  }
+  if (open.issue === "wrong_item") {
+    return say(language, {
+      en: `the wrong-item report on your ${product} order`,
+      hi: `आपके ${open.product} ऑर्डर पर गलत आइटम की रिपोर्ट`,
+      hinglish: `aapke ${product} order par wrong-item report`,
+    });
+  }
+  if (open.issue === "unknown_status") {
+    return say(language, {
+      en: `your ${product} order`,
+      hi: `आपका ${open.product} ऑर्डर`,
+      hinglish: `aapka ${product} order`,
+    });
+  }
+  return say(language, {
+    en: `your ${product} refund`,
+    hi: `आपका ${open.product} रिफंड`,
+    hinglish: `aapka ${product} refund`,
+  });
+}
+
+function stripRepeatIntro(text: string): string {
+  return text
+    .replace(/^(Hi|Hello|Namaste),?\s+(this is|I'm|I am)\s+Priya[,.]?\s*/i, "")
+    .replace(/^नमस्ते,?\s*मैं प्रिया,?\s*/u, "")
+    .replace(/^Namaste,?\s*main Priya,?\s*/i, "")
+    .replace(/VelaWear'?s AI assistant, and this conversation may be recorded for quality\.\s*/gi, "")
+    .replace(/VelaWear'?s AI assistant\.\s*/gi, "")
+    .replace(/VelaWear की AI सहायक हूँ और गुणवत्ता के लिए यह बातचीत रिकॉर्ड हो सकती है।\s*/u, "")
+    .replace(/VelaWear की AI सहायक हूँ।\s*/u, "")
+    .replace(/VelaWear ki AI assistant hoon aur quality ke liye yeh conversation record ho sakti hai\.\s*/gi, "")
+    .replace(/VelaWear ki AI assistant hoon\.\s*/gi, "")
+    .replace(/This conversation may be recorded for quality\.\s*/gi, "")
+    .replace(/गुणवत्ता के लिए यह बातचीत रिकॉर्ड हो सकती है।\s*/u, "")
+    .replace(/Quality ke liye yeh conversation record ho sakti hai\.\s*/gi, "")
+    .trim();
 }
 
 function renderCase(
@@ -317,14 +576,17 @@ function renderCase(
   const focus = context.intent.issueFocus;
   const tone = context.intent.sentiment;
 
-  if (context.ticketId && context.ticketType && (focus === "ticket_status" || context.intent.wantsTicket || isApprovalLike(context.customerText) || asksNextStepsLocal(context.customerText))) {
+  if (context.ticketId) {
+    const ticketType = resolveTicketType(context.ticketType, openIssueBrief(record));
+    const label = ticketLabel(ticketType);
+    const callback = customerCallbackLine(assignedTeamForTicket(ticketType), language);
     return {
       citations: citationsFor(["ACT-01", "CX-01"]),
-      uncertainties,
+      uncertainties: decision.kind === "unknown" ? [decision.reason] : [],
       text: say(language, {
-        en: `${empathy(language, tone)}${ticketLabel(context.ticketType).en} ticket ${context.ticketId} is already open. Our team is on it — you do not need to raise another one. Keep the ticket ID for your records.`,
-        hi: `${empathy(language, tone)}${ticketLabel(context.ticketType).hi} टिकट ${context.ticketId} पहले से खुला है। टीम इस पर काम कर रही है — नया टिकट बनाने की जरूरत नहीं। टिकट आईडी संभाल कर रखें।`,
-        hinglish: `${empathy(language, tone)}${ticketLabel(context.ticketType).hinglish} ticket ${context.ticketId} pehle se open hai. Team is par kaam kar rahi hai — naya ticket ki zarurat nahi. Ticket ID save rakhijiye.`,
+        en: `${empathy(language, tone)}${cap(label.en)} ticket ${context.ticketId} is already open for ${openIssuePhrase(language, openIssueBrief(record))} with the ${assignedTeamForTicket(ticketType)}. ${callback} You do not need to raise another one. Keep the ticket ID for your records.`,
+        hi: `${empathy(language, tone)}${openIssuePhrase(language, openIssueBrief(record))} के लिए ${label.hi} टिकट ${context.ticketId} पहले से ${assignedTeamForTicket(ticketType)} के पास खुला है। ${callback} नया टिकट बनाने की जरूरत नहीं। टिकट आईडी संभाल कर रखें।`,
+        hinglish: `${empathy(language, tone)}${openIssuePhrase(language, openIssueBrief(record))} ke liye ${label.hinglish} ticket ${context.ticketId} pehle se ${assignedTeamForTicket(ticketType)} ke paas open hai. ${callback} Naya ticket ki zarurat nahi. Ticket ID save rakhijiye.`,
       }),
     };
   }
@@ -497,10 +759,11 @@ function followUpRefund(
 ): string {
   const { tone, focus } = input;
   if (input.ticketId) {
+    const callback = customerCallbackLine("Payments", language);
     return say(language, {
-      en: `${empathy(language, tone)}Your payment support ticket ${input.ticketId} is already with the team. They are chasing the refund from here.`,
-      hi: `${empathy(language, tone)}आपका पेमेंट सपोर्ट टिकट ${input.ticketId} टीम के पास है। वे रिफंड को आगे बढ़ा रहे हैं।`,
-      hinglish: `${empathy(language, tone)}Aapka payment support ticket ${input.ticketId} team ke paas hai. Woh refund chase kar rahe hain.`,
+      en: `${empathy(language, tone)}Your payment support ticket ${input.ticketId} is already with Payments. ${callback}`,
+      hi: `${empathy(language, tone)}आपका पेमेंट सपोर्ट टिकट ${input.ticketId} Payments के पास है। ${callback}`,
+      hinglish: `${empathy(language, tone)}Aapka payment support ticket ${input.ticketId} Payments ke paas hai. ${callback}`,
     });
   }
   if (focus === "reference") {
@@ -673,8 +936,17 @@ export function makeCustomerFriendly(text: string): string {
 export function phrasingPreservesIntent(approved: string, phrased: string): boolean {
   const needPin = /\bPIN\b|पिन/i.test(approved);
   if (needPin && !/\bPIN\b|पिन/i.test(phrased)) return false;
+  const needDisclosure = /\bAI\b/i.test(approved) && /record|रिकॉर्ड/i.test(approved);
+  if (needDisclosure && !(/\bAI\b/i.test(phrased) && /record|रिकॉर्ड/i.test(phrased))) return false;
+  if (!needDisclosure && hasDisclosure(phrased)) return false;
+  const needConfirm = /something else|कुछ और|kuch aur/i.test(approved);
+  if (needConfirm && !/something else|कुछ और|kuch aur/i.test(phrased)) return false;
   const needApprove = /after you approve|Shall I|क्या बनाऊँ|haan karein|approve/i.test(approved);
   if (needApprove && !/approve|Shall I|क्या बनाऊँ|haan|yes/i.test(phrased)) return false;
+  const ticketId = approved.match(/\bCARE-TICKET-\d+\b/i)?.[0];
+  if (ticketId && !phrased.toUpperCase().includes(ticketId.toUpperCase())) return false;
+  const needCallback = /will call you|कॉल करेगा|call karega/i.test(approved);
+  if (needCallback && !/will call you|कॉल करेगा|call karega/i.test(phrased)) return false;
   if (phrased.trim().length < Math.min(40, Math.floor(approved.trim().length * 0.35))) return false;
   return true;
 }

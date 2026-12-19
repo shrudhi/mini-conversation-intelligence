@@ -47,7 +47,7 @@ Conversation detail is the post-call review: original transcript, corrections, s
 
 `app/api/speech` calls `gpt-4o-mini-tts` for a stored reply and labels the audio AI-generated.
 
-`app/api/escalate` creates one mock ticket after approval and a second eligibility check.
+`app/api/escalate` creates one mock ticket after approval and a second eligibility check. Assigned human tickets also update the customer profile with ticket number, team, person, and status. See `HUMAN_DESK.md`.
 
 `app/api/evaluate` scores a finished conversation and serves the dashboard. The AI judge runs only when requested.
 

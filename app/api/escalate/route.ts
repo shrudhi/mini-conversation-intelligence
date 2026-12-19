@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { applyCustomerTurn } from "@/lib/agent";
+import { getCaseByOrderId } from "@/lib/cases";
+import { classifyIssue } from "@/lib/classification";
+import { getCustomerByOrderId } from "@/lib/customers";
 import { resolveSession, saveSession } from "@/lib/sessions";
-import { TicketError, createApprovedTicket, listTickets } from "@/lib/tickets";
+import { TicketError, createApprovedTicket, findOpenTicketForOrder, listTickets } from "@/lib/tickets";
 import type { PersistedSession } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -59,6 +62,22 @@ export async function POST(request: Request) {
   };
   await saveSession(saved);
   const turn = saved.turns[saved.turns.length - 1];
+  const orderId = saved.verifiedOrderId ?? saved.selectedOrderId;
+  const record = orderId ? getCaseByOrderId(orderId) : null;
+  const customer = orderId ? getCustomerByOrderId(orderId) : null;
+  const openTicket = orderId ? await findOpenTicketForOrder(orderId) : null;
+  const classification =
+    record && customer
+      ? classifyIssue({
+          record,
+          customer,
+          liveSentiment: saved.liveSentiment,
+          liveIssueFocus: saved.liveIssueFocus,
+          liveBoost: saved.livePriorityBoost,
+          ticketId: saved.ticketId ?? openTicket?.ticket_id ?? null,
+          ticketType: saved.ticketType ?? openTicket?.type ?? null,
+        })
+      : null;
   return NextResponse.json({
     sessionId: saved.id,
     reply: turn?.responseText ?? "",
@@ -70,6 +89,8 @@ export async function POST(request: Request) {
     ticketType: saved.ticketType,
     liveSentiment: saved.liveSentiment,
     liveIssueFocus: saved.liveIssueFocus,
+    classification,
+    ticketDetail: openTicket,
     session: saved,
   });
 }

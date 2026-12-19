@@ -26,6 +26,14 @@ export function dataFile(name: string): string {
   return path.join(dataDir, name);
 }
 
+export function currentDataDir(): string {
+  return dataDir;
+}
+
+export function isIsolatedTestStore(): boolean {
+  return dataDir.includes(".test-store-");
+}
+
 export function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = chain.then(fn, fn);
   chain = run.then(

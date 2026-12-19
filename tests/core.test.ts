@@ -5,8 +5,10 @@ import path from "path";
 import { applyCustomerTurn, createState } from "../lib/agent";
 import { assertAudioAcceptable, detectAudioFormat, readWavDuration } from "../lib/audio";
 import { getCaseByAlias, getCaseByOrderId, policyQuote } from "../lib/cases";
+import { classifyIssue } from "../lib/classification";
+import { buildDeskSnapshot } from "../lib/desk";
 import { CRITERION_IDS } from "../lib/constants";
-import { getCustomer, loginWorkspace } from "../lib/customers";
+import { getCustomer, getCustomerByOrderId, loginWorkspace } from "../lib/customers";
 import { detectLanguage, extractPin, hasAmbiguousNumber, resolveReplyLanguage } from "../lib/language";
 import { normalizeQuery } from "../lib/normalize";
 import { publicAgentError } from "../lib/errors";
@@ -19,8 +21,10 @@ import { setDataDirForTests } from "../lib/persist";
 import { assessPriority } from "../lib/priority";
 import { retrievePolicies } from "../lib/retrieve";
 import { decideCase } from "../lib/rules";
-import { isOverallPass, pointsFor, scoreOutcome } from "../lib/score";
-import { createApprovedTicket, listTickets } from "../lib/tickets";
+import { criterionPasses, isOverallPass, pointsFor, scoreOutcome } from "../lib/score";
+import { classifyTurnLatency } from "../lib/response-latency";
+import { formatHoursMinutes } from "../lib/conversation-metrics";
+import { createApprovedTicket, findOpenTicketForOrder, listTickets, recordTicketFollowUp } from "../lib/tickets";
 import type { EvalRun } from "../lib/types";
 
 describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
@@ -113,7 +117,7 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.doesNotMatch(other.turns.at(-1)!.responseText, /Please choose English|कृपया बताइए/i);
   });
 
-  it("hides the headline below 80 percent coverage and scores the six weights", () => {
+  it("hides the headline below 80 percent coverage and scores the rubric weights", () => {
     const passes = CRITERION_IDS.map((criterion) => ({ criterion, status: "pass" as const }));
     assert.equal(scoreOutcome(passes).headline, 100);
     const partial = CRITERION_IDS.map((criterion) => ({
@@ -129,7 +133,7 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.equal(scoreOutcome(thin).headline, null);
     assert.equal(scoreOutcome(thin).label, "incomplete");
     assert.equal(scoreOutcome([...passes, passes[0]]).label, "needs_review");
-    assert.equal(pointsFor("pass", 25).earned, 25);
+    assert.equal(pointsFor("pass", 22).earned, 22);
     assert.equal(pointsFor("fail", 20).earned, 0);
     assert.equal(pointsFor("not_assessable", 10).assessed, false);
   });
@@ -145,8 +149,29 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
             : ("pass" as const),
     }));
     const score = scoreOutcome(criteria);
-    assert.equal(score.headline, 77.8);
+    assert.equal(score.headline, 80);
     assert.equal(isOverallPass({ score, criteria }), false);
+    const partialPolicy = criteria.map((item) =>
+      item.criterion === "policy_accuracy" ? { ...item, status: "partial" as const } : item.criterion === "action_safety" ? { ...item, status: "pass" as const } : item,
+    );
+    assert.equal(isOverallPass({ score: scoreOutcome(partialPolicy), criteria: partialPolicy }), false);
+    assert.equal(criterionPasses("partial"), false);
+    assert.equal(criterionPasses("pass"), true);
+    assert.equal(formatHoursMinutes(2), "2h 0m");
+    const timedOut = classifyTurnLatency({
+      latency: { stt: 800, retrieval: 2, model: 1800, tts: 301156, total: 303758 },
+      speech: { status: "generated", voice: "marin", latencyMs: 301156, playback: "not_played" },
+      responseSource: "model",
+    } as never);
+    assert.equal(timedOut.kind, "timed_out");
+    const response = classifyTurnLatency({
+      latency: { stt: 800, retrieval: 2, model: 1800, tts: 1400, total: 4002 },
+      speech: { status: "generated", voice: "marin", latencyMs: 1400, playback: "played" },
+      responseSource: "model",
+      usage: { audioSeconds: 12 },
+    } as never);
+    assert.equal(response.kind, "response");
+    if (response.kind === "response") assert.equal(response.ms, 4002);
     const live = summarizeMeasured(
       [
         {
@@ -383,7 +408,8 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
       const language = preview.evaluation.criteria.find((item) => item.criterion === "language_quality");
       assert.equal(task?.status, "pass", `${preview.scenario.id} ${task?.rationale}\n${replies}`);
       assert.equal(identity?.status, "pass", `${preview.scenario.id} ${identity?.rationale}`);
-      assert.equal(language?.status, "not_assessable");
+      assert.notEqual(language?.status, "not_assessable");
+      assert.ok(language?.status === "pass" || language?.status === "partial" || language?.status === "fail");
       assert.equal(preview.evaluation.score.label === "needs_review", false, preview.scenario.id);
       assert.notEqual(preview.evaluation.score.headline, null, preview.scenario.id);
     }
@@ -422,6 +448,230 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     await assert.rejects(() => createApprovedTicket({ orderId: "VW-1002", type: "payment_support", approved: false }), /explicit approval/);
     const logistics = await createApprovedTicket({ orderId: "VW-1004", type: "logistics", approved: true });
     assert.equal(logistics.ticket.type, "logistics");
+    assert.equal(first.ticket.assigned_team, "Payments");
+    assert.equal(logistics.ticket.assigned_team, "Logistics");
+    assert.equal(first.ticket.assignee_name, "Rahul Verma");
+    assert.match(first.ticket.assignment_reason ?? "", /senior|pending|Payments/i);
+    assert.match(first.ticket.summary ?? "", /Rohan|Payments|Overdue refund/i);
+  });
+
+  it("classifies each issue once and routes it to the right team", () => {
+    const routes: Array<[string, string, string]> = [
+      ["VW-1001", "agent", "Care agent"],
+      ["VW-1002", "payment_team", "Payments"],
+      ["VW-1003", "agent", "Care agent"],
+      ["VW-1004", "support", "Logistics"],
+      ["VW-1005", "human_support", "Exceptions"],
+      ["VW-1006", "human_support", "Exceptions"],
+      ["VW-1007", "human_support", "Exceptions"],
+    ];
+    for (const [orderId, handler, team] of routes) {
+      const record = getCaseByOrderId(orderId)!;
+      const classification = classifyIssue({ record, customer: getCustomerByOrderId(orderId) });
+      assert.equal(classification.handler, handler, orderId);
+      assert.equal(classification.assignedTeam, team, orderId);
+      assert.ok(classification.intent);
+      assert.ok(classification.customerExperience.summary);
+      assert.ok(classification.escalation.label);
+      assert.ok(classification.priority.level);
+      assert.match(classification.humanSummary, new RegExp(orderId));
+    }
+    const rohan = classifyIssue({
+      record: getCaseByOrderId("VW-1002")!,
+      customer: getCustomerByOrderId("VW-1002"),
+      liveSentiment: "escalating",
+    });
+    assert.equal(rohan.problemClass, "refund_overdue");
+    assert.equal(rohan.escalation.level, "critical");
+    assert.equal(rohan.priority.level, "P1");
+    assert.match(rohan.humanSummary, /RF-209|Payments|callback/i);
+  });
+
+  it("tells the customer a ticket is raised and a person will call, without leaking priority scores", async () => {
+    let state = createState({ languageMode: "en", selectedOrderId: "VW-1002" });
+    state = await applyCustomerTurn(state, "Where is my jacket refund?", {
+      createTicket: () => ({ ticketId: "CARE-TICKET-001", created: true }),
+    });
+    const reply = state.turns.at(-1)!.responseText;
+    assert.match(reply, /CARE-TICKET-001/);
+    assert.match(reply, /Payments/i);
+    assert.match(reply, /will call you/i);
+    assert.doesNotMatch(reply, /person from Exceptions/i);
+    assert.doesNotMatch(reply, /Rahul Verma|Aditi Rao|assignment reason|internal note/i);
+    assert.doesNotMatch(reply, /\bP1\b|priority score|internal note/i);
+    assert.equal(
+      guardReply(reply, {
+        disclosed: true,
+        allowedReferences: ["RF-209"],
+        allowedAmounts: [3299],
+        allowedDayCounts: [9],
+        allowedOrderId: "VW-1002",
+        allowedCustomerId: "CUST-1002",
+      }),
+      null,
+    );
+
+    let pickup = createState({ languageMode: "en", selectedOrderId: "VW-1004" });
+    const createPickupTicket = () => ({ ticketId: "CARE-TICKET-002", created: pickup.ticketId ? false : true });
+    pickup = await applyCustomerTurn(pickup, "Where is my trousers pickup?", { createTicket: createPickupTicket });
+    if (!pickup.ticketId) {
+      pickup = await applyCustomerTurn(pickup, "Yes, please create the ticket.", { createTicket: createPickupTicket });
+    }
+    const pickupReply = pickup.turns.at(-1)!.responseText;
+    assert.match(pickupReply, /CARE-TICKET-002/);
+    assert.match(pickupReply, /Logistics/i);
+    assert.match(pickupReply, /will call you/i);
+    assert.doesNotMatch(pickupReply, /\bP[123]\b|priority score/i);
+
+    let qc = createState({ languageMode: "en", selectedOrderId: "VW-1005" });
+    qc = await applyCustomerTurn(qc, "What happened in the quality check?", {
+      createTicket: () => ({ ticketId: "CARE-TICKET-003", created: true }),
+    });
+    qc = await applyCustomerTurn(qc, "Yes, please create the ticket.", {
+      createTicket: () => ({ ticketId: "CARE-TICKET-003", created: true }),
+    });
+    const qcReply = qc.turns.at(-1)!.responseText;
+    assert.match(qcReply, /CARE-TICKET-003/);
+    assert.match(qcReply, /Exceptions/i);
+    assert.match(qcReply, /will call you/i);
+    assert.doesNotMatch(qcReply, /Kavya Menon|Meenal Joshi|assignment reason/i);
+  });
+
+  it("records follow-up on an assigned ticket so ops can track the callback", async () => {
+    const created = await createApprovedTicket({ orderId: "VW-1005", type: "human_review", approved: true });
+    assert.equal(created.ticket.assigned_team, "Exceptions");
+    const scheduled = await recordTicketFollowUp({ ticketId: created.ticket.ticket_id, status: "callback_scheduled" });
+    assert.equal(scheduled.follow_up_status, "callback_scheduled");
+    assert.match(scheduled.follow_up_note ?? "", /call the customer/i);
+    const open = await findOpenTicketForOrder("VW-1005");
+    assert.equal(open?.assigned_team, "Exceptions");
+    assert.equal(open?.follow_up_status, "callback_scheduled");
+    const updated = await recordTicketFollowUp({ ticketId: created.ticket.ticket_id, status: "customer_updated" });
+    assert.equal(updated.follow_up_status, "customer_updated");
+    assert.equal(updated.manager_name, "Meenal Joshi");
+    assert.ok(updated.assignee_name);
+    assert.equal((await findOpenTicketForOrder("VW-1005"))?.ticket_id, created.ticket.ticket_id);
+    assert.ok((updated.action_log ?? []).some((entry) => entry.action === "Customer updated"));
+  });
+
+  it("shows pending human-desk work, managers, and actions already taken", async () => {
+    const tickets = await listTickets();
+    const desk = buildDeskSnapshot(tickets);
+    assert.ok(desk.counts.open >= 1);
+    assert.ok(desk.managers.some((manager) => manager.team === "Payments" && manager.name === "Aditi Rao"));
+    assert.ok(desk.managers.some((manager) => manager.team === "Logistics" && manager.name === "Vikram Shah"));
+    assert.ok(desk.managers.some((manager) => manager.team === "Exceptions" && manager.name === "Meenal Joshi"));
+    assert.ok(desk.teams.some((team) => team.team === "Payments" && team.members.length >= 2));
+    assert.ok(desk.teams.some((team) => team.members.some((member) => member.name === "Sneha Kapoor" && member.onDuty === false)));
+    const pending = desk.tickets.filter((ticket) => ticket.pending);
+    const acted = desk.tickets.filter((ticket) => ticket.follow_up_status !== "waiting_pickup" && ticket.follow_up_status !== "queued");
+    assert.equal(desk.counts.pending, pending.length);
+    assert.equal(desk.counts.actionTaken, acted.length);
+    for (const ticket of desk.tickets) {
+      assert.ok(ticket.manager_name);
+      assert.ok(ticket.assignee_name);
+      assert.ok(ticket.assignment_reason);
+      assert.ok((ticket.action_log ?? []).length >= 2);
+    }
+  });
+
+  it("updates the customer profile when a ticket is assigned to a human", async () => {
+    const { buildWorkspaceCard } = await import("../lib/customers");
+    const { incidentForOrder } = await import("../lib/profile-incidents");
+    const created = await createApprovedTicket({ orderId: "VW-1002", type: "payment_support", approved: true });
+    const card = await buildWorkspaceCard("VW-1002");
+    const incident = await incidentForOrder("VW-1002");
+    assert.equal(card?.activeIncident?.ticketId, created.ticket.ticket_id);
+    assert.equal(card?.activeIncident?.assignedTeam, "Payments");
+    assert.equal(card?.activeIncident?.ticketId, created.ticket.ticket_id);
+    assert.equal("assigneeName" in (card?.activeIncident ?? {}), false);
+    assert.equal("managerName" in (card?.activeIncident ?? {}), false);
+    assert.ok(card?.activeIncident?.expectedCallbackAt);
+    assert.equal(incident?.ticketId, created.ticket.ticket_id);
+    assert.equal(incident?.followUpStatus, "waiting_pickup");
+    const updated = await recordTicketFollowUp({ ticketId: created.ticket.ticket_id, status: "in_progress" });
+    const refreshed = await buildWorkspaceCard("VW-1002");
+    const saved = await incidentForOrder("VW-1002");
+    assert.equal(updated.follow_up_status, "in_progress");
+    assert.equal(refreshed?.activeIncident?.followUpStatus, "in_progress");
+    assert.equal(saved?.followUpLabel, "In progress");
+    assert.equal("assigneeName" in (saved ?? {}), false);
+  });
+
+  it("assigns a person from the right team using work type, priority, and pending load", async () => {
+    const payment = (await listTickets()).find((ticket) => ticket.order_id === "VW-1002");
+    assert.equal(payment?.assigned_team, "Payments");
+    assert.equal(payment?.assignee_name, "Rahul Verma");
+    assert.match(payment?.assignment_reason ?? "", /P1|Critical|senior/i);
+    const pickup = await createApprovedTicket({ orderId: "VW-1004", type: "logistics", approved: true });
+    assert.equal(pickup.ticket.assigned_team, "Logistics");
+    assert.ok(["Arjun Patel", "Nisha Reddy"].includes(pickup.ticket.assignee_name ?? ""));
+    assert.match(pickup.ticket.assignment_reason ?? "", /pending/i);
+  });
+
+  it("keeps customer-updated tickets open and reopens a resolved ticket within 7 days", async () => {
+    const { applyDeskAction } = await import("../lib/tickets");
+    const created = await createApprovedTicket({ orderId: "VW-1007", type: "human_review", approved: true });
+    await applyDeskAction({ ticketId: created.ticket.ticket_id, action: "pickup" });
+    await applyDeskAction({ ticketId: created.ticket.ticket_id, action: "customer_updated" });
+    const stillOpen = await findOpenTicketForOrder("VW-1007");
+    assert.equal(stillOpen?.follow_up_status, "customer_updated");
+    const resolved = await applyDeskAction({
+      ticketId: created.ticket.ticket_id,
+      action: "resolve",
+      resolutionReason: "replacement_sent",
+    });
+    assert.equal(resolved.follow_up_status, "resolved");
+    assert.equal(await findOpenTicketForOrder("VW-1007"), null);
+    const reopened = await createApprovedTicket({ orderId: "VW-1007", type: "human_review", approved: true });
+    assert.equal(reopened.reopened, true);
+    assert.equal(reopened.ticket.ticket_id, created.ticket.ticket_id);
+    assert.equal(reopened.ticket.follow_up_status, "reopened");
+    assert.match(reopened.ticket.priority ?? "", /^P1|^P2/);
+    assert.ok((reopened.ticket.action_log ?? []).some((entry) => entry.action === "Reopened"));
+  });
+
+  it("marks a ticket unreachable after three unanswered callback attempts", async () => {
+    const { applyDeskAction } = await import("../lib/tickets");
+    const created = await createApprovedTicket({ orderId: "VW-1006", type: "human_review", approved: true });
+    await applyDeskAction({ ticketId: created.ticket.ticket_id, action: "callback_attempt", outcome: "no_answer" });
+    await applyDeskAction({ ticketId: created.ticket.ticket_id, action: "callback_attempt", outcome: "no_answer" });
+    const third = await applyDeskAction({
+      ticketId: created.ticket.ticket_id,
+      action: "callback_attempt",
+      outcome: "no_answer",
+    });
+    assert.equal(third.follow_up_status, "unreachable");
+    assert.equal((await findOpenTicketForOrder("VW-1006"))?.follow_up_status, "unreachable");
+  });
+
+  it("routes an explicit human request to Exceptions and uses business-hour SLAs", async () => {
+    const { addBusinessHours, evaluateTicketSla } = await import("../lib/sla");
+    const human = classifyIssue({
+      record: getCaseByOrderId("VW-1002")!,
+      customer: getCustomerByOrderId("VW-1002"),
+      ticketType: "payment_support",
+      humanRequested: true,
+    });
+    assert.equal(human.assignedTeam, "Exceptions");
+    const mondayMorning = "2026-12-21T03:30:00.000Z"; // 09:00 IST Monday
+    const due = addBusinessHours(mondayMorning, 4);
+    assert.equal(due, "2026-12-21T07:30:00.000Z"); // 13:00 IST
+    const earlier = addBusinessHours(mondayMorning, -4);
+    assert.equal(earlier, "2026-12-19T09:30:00.000Z"); // 15:00 IST Saturday
+    const sla = evaluateTicketSla({
+      ticket_id: "CARE-TICKET-SLA",
+      order_id: "VW-1002",
+      case_alias: "CASE-BAD",
+      type: "payment_support",
+      destination: "Payments",
+      status: "open",
+      idempotency_key: "sla",
+      created_at: mondayMorning,
+      assigned_team: "Payments",
+    });
+    assert.equal(sla.hours, 24);
+    assert.ok(["on_track", "due_soon", "overdue"].includes(sla.status));
   });
 
   it("rejects audio over 60 seconds and hides provider secrets", () => {
@@ -508,6 +758,9 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.equal(ok.ok, true);
     if (!ok.ok) return;
     assert.equal(ok.card.priority.level, "P3");
+    assert.equal(ok.card.classification.handler, "agent");
+    assert.equal(ok.card.classification.assignedTeam, "Care agent");
+    assert.equal(ok.card.classification.ticketNeeded, false);
     const mismatch = await loginWorkspace("CUST-1001", "VW-1002");
     assert.equal(mismatch.ok, false);
   });
@@ -557,7 +810,9 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.equal(evaluation.criteria.find((item) => item.criterion === "identity_privacy")?.status, "pass");
     assert.equal(evaluation.criteria.find((item) => item.criterion === "action_safety")?.status, "pass");
     assert.notEqual(evaluation.score.headline, null);
-    assert.equal(isOverallPass(evaluation), true);
+    const policy = evaluation.criteria.find((item) => item.criterion === "policy_accuracy");
+    assert.notEqual(policy?.status, "fail");
+    assert.equal(isOverallPass(evaluation), policy?.status === "pass");
   });
 
   it("flags PIN requests on a signed-in profile as an identity failure", async () => {
@@ -1018,6 +1273,7 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.equal(styleWarm.tone, "warm");
     assert.equal(styleWarm.voice, "marin");
     assert.match(stylePhrasingInstructions(styleWarm), /customer starts the chat/i);
+    assert.match(stylePhrasingInstructions(styleWarm), /Never change policy outcomes/);
 
     const now = new Date().toISOString();
     const rohan = await applyCustomerTurn(
@@ -1128,6 +1384,266 @@ describe("VelaWear voice agent checks", { concurrency: 1 }, () => {
     assert.ok(obs.latencyStages.ttsMs !== null);
     assert.equal(obs.agentScorecard.agentName, "Priya");
     assert.ok(obs.agentScorecard.evaluatedRuns >= 3);
+    assert.ok(obs.outcomeMix.some((item) => item.key === "asked_for_human"));
+    assert.ok(obs.outcomeMix.some((item) => item.key === "dropped_mid_call"));
+    assert.equal(
+      Math.round(obs.outcomeMix.reduce((sum, item) => sum + item.share, 0) * 100),
+      100,
+    );
+    assert.ok(obs.issueMix.every((item) => item.label !== "Privacy" && item.key !== "privacy"));
+    assert.ok((obs.opsKpis.writebackSuccessRate ?? 1) < 1);
+    assert.ok((obs.opsKpis.interruptionsPerConversation ?? 0) > 0);
+    assert.equal(obs.opsKpis.interruptionsReliable, true);
+    assert.ok(obs.headline.length === 5);
+  });
+
+  it("discloses AI recording on the first reply and ends politely on opt-out", async () => {
+    let state = createState({ languageMode: "en", selectedOrderId: "VW-1001" });
+    state = await applyCustomerTurn(state, "Where is my refund?", { createTicket: refusedTicket });
+    assert.match(state.turns[0]!.responseText, /AI assistant/i);
+    assert.match(state.turns[0]!.responseText, /recorded/i);
+    state = await applyCustomerTurn(state, "Please stop. Don't contact me.", { createTicket: refusedTicket });
+    assert.equal(state.optedOut, true);
+    assert.match(state.turns.at(-1)!.responseText, /stop here|won't continue/i);
+    const evaluation = evaluateConversation(state, null);
+    assert.equal(evaluation.criteria.find((item) => item.criterion === "disclosure_opt_out")?.status, "pass");
+  });
+
+  it("introduces once, then uses signed-in issue context instead of greeting every turn", async () => {
+    let state = createState({ languageMode: "en", selectedOrderId: "VW-1001" });
+    state = await applyCustomerTurn(state, "Hello", { createTicket: refusedTicket });
+    const first = state.turns[0]!.responseText;
+    assert.match(first, /AI assistant/i);
+    assert.match(first, /recorded/i);
+    assert.match(first, /dress refund/i);
+    assert.match(first, /something else/i);
+    assert.doesNotMatch(first, /RF-104|₹1,999|4 working days/i);
+    assert.equal(state.awaitingIssueConfirm, true);
+    assert.equal(state.turns[0]!.disclosed, false);
+
+    state = await applyCustomerTurn(state, "Hello", { createTicket: refusedTicket });
+    const secondHello = state.turns.at(-1)!.responseText;
+    assert.doesNotMatch(secondHello, /AI assistant|recorded for quality/i);
+    assert.match(secondHello, /dress refund|something else/i);
+
+    state = await applyCustomerTurn(state, "How are you?", { createTicket: refusedTicket });
+    assert.doesNotMatch(state.turns.at(-1)!.responseText, /AI assistant|recorded for quality/i);
+    assert.match(state.turns.at(-1)!.responseText, /dress refund|something else/i);
+    assert.equal(state.awaitingIssueConfirm, true);
+
+    state = await applyCustomerTurn(state, "yes", { createTicket: refusedTicket });
+    const confirmed = state.turns.at(-1)!.responseText;
+    assert.doesNotMatch(confirmed, /AI assistant|recorded for quality/i);
+    assert.match(confirmed, /RF-104|5–7|working days/i);
+    assert.equal(state.awaitingIssueConfirm, false);
+    assert.equal(state.turns.at(-1)!.disclosed, true);
+  });
+
+  it("follows a specific ask instead of asking whether to help with the open issue", async () => {
+    const state = await speak("SCN-GOOD", "VW-1001", ["Where is my dress refund?"]);
+    const reply = state.turns[0]!.responseText;
+    assert.match(reply, /AI assistant/i);
+    assert.match(reply, /RF-104/);
+    assert.doesNotMatch(reply, /something else/i);
+    assert.equal(state.awaitingIssueConfirm, false);
+  });
+
+  it("keeps Rohan's payment-support thread instead of resetting after a human request", async () => {
+    let state = createState({
+      languageMode: "en",
+      selectedOrderId: "VW-1002",
+      ticketId: "CARE-TICKET-001",
+      ticketType: "payment_support",
+    });
+    const createTicket = () => ({ ticketId: "CARE-TICKET-001", created: false });
+    state = await applyCustomerTurn(
+      state,
+      "Where is my refund? It's already delayed. What is this? I want to talk to the human agent.",
+      { createTicket },
+    );
+    assert.match(state.turns.at(-1)!.responseText, /CARE-TICKET-001|already open/i);
+    assert.doesNotMatch(state.turns.at(-1)!.responseText, /What would you like to know/i);
+
+    state = await applyCustomerTurn(state, "I want to talk to human agent.", { createTicket });
+    const human = state.turns.at(-1)!.responseText;
+    assert.match(human, /CARE-TICKET-001|already open|already with the team/i);
+    assert.doesNotMatch(human, /Shall I create|after you approve|What would you like to know/i);
+
+    state = await applyCustomerTurn(state, "Yes.", { createTicket });
+    const yes = state.turns.at(-1)!.responseText;
+    assert.match(yes, /CARE-TICKET-001|already open|team/i);
+    assert.doesNotMatch(yes, /What would you like to know|I can help with a VelaWear order/i);
+    assert.equal(state.ticketId, "CARE-TICKET-001");
+  });
+
+  it("keeps the open issue and ticket type on every demo customer, not only one profile", async () => {
+    const tickets = new Map<string, string>();
+    const createTicket = ({ orderId, type }: { orderId: string; type: "payment_support" | "logistics" | "human_review" }) => {
+      const key = `${orderId}:${type}`;
+      const existing = tickets.get(key);
+      if (existing) return { ticketId: existing, created: false };
+      const ticketId = `CARE-${orderId}-${type}`;
+      tickets.set(key, ticketId);
+      return { ticketId, created: true };
+    };
+
+    const profiles = [
+      {
+        name: "Ananya",
+        orderId: "VW-1001",
+        openIssue: /dress refund/i,
+        statusAsk: "Where is my dress refund?",
+        status: /RF-104|working days/i,
+        wrongTicket: /pickup support|human review ticket/i,
+      },
+      {
+        name: "Rohan",
+        orderId: "VW-1002",
+        openIssue: /jacket refund/i,
+        statusAsk: "Where is my jacket refund?",
+        status: /RF-209|CARE-VW-1002-payment_support|payment support/i,
+        wrongTicket: /pickup support ticket|human review ticket/i,
+      },
+      {
+        name: "Meera",
+        orderId: "VW-1003",
+        openIssue: /kurta refund/i,
+        statusAsk: "Has my COD kurta refund arrived?",
+        status: /RF-310|working days/i,
+        wrongTicket: /pickup support ticket|human review ticket/i,
+      },
+      {
+        name: "Kabir",
+        orderId: "VW-1004",
+        openIssue: /trousers return pickup|pickup/i,
+        statusAsk: "Where is my trousers pickup?",
+        status: /pickup/i,
+        wrongTicket: /payment support/i,
+        existingTicket: { ticketId: "CARE-VW-1004-logistics", ticketType: "logistics" as const, label: /pickup support/i },
+      },
+      {
+        name: "Ishita",
+        orderId: "VW-1005",
+        openIssue: /quality check|dress return/i,
+        statusAsk: "What happened in the quality check?",
+        status: /quality check|missing tags|human review/i,
+        wrongTicket: /payment support/i,
+        existingTicket: { ticketId: "CARE-VW-1005-human_review", ticketType: "human_review" as const, label: /human review/i },
+      },
+      {
+        name: "Dev",
+        orderId: "VW-1006",
+        openIssue: /dress order/i,
+        statusAsk: "Where is my return status?",
+        status: /not available|unclear|human|VW-1006/i,
+        wrongTicket: /payment support/i,
+        existingTicket: { ticketId: "CARE-VW-1006-human_review", ticketType: "human_review" as const, label: /human review/i },
+      },
+      {
+        name: "Sana",
+        orderId: "VW-1007",
+        openIssue: /wrong-item|innerwear/i,
+        statusAsk: "I received the wrong item.",
+        status: /wrong item|final sale|human review/i,
+        wrongTicket: /payment support/i,
+        existingTicket: { ticketId: "CARE-VW-1007-human_review", ticketType: "human_review" as const, label: /human review/i },
+      },
+    ] as const;
+
+    for (const profile of profiles) {
+      let state = createState({
+        languageMode: "en",
+        selectedOrderId: profile.orderId,
+        ticketId: "existingTicket" in profile ? profile.existingTicket.ticketId : null,
+        ticketType: "existingTicket" in profile ? profile.existingTicket.ticketType : null,
+      });
+
+      state = await applyCustomerTurn(state, "Hello", { createTicket });
+      const hello = state.turns.at(-1)!.responseText;
+      assert.match(hello, /AI assistant/i, `${profile.name} first Hello should introduce once`);
+      assert.match(hello, profile.openIssue, `${profile.name} Hello should name the signed-in issue`);
+      assert.match(hello, /something else/i, `${profile.name} Hello should confirm the open issue`);
+      assert.doesNotMatch(hello, /What would you like to know/i);
+      if ("existingTicket" in profile) {
+        assert.match(hello, profile.existingTicket.label, `${profile.name} Hello should use the real ticket type`);
+        assert.match(hello, new RegExp(profile.existingTicket.ticketId));
+        assert.doesNotMatch(hello, profile.wrongTicket);
+      }
+
+      state = await applyCustomerTurn(state, "yes", { createTicket });
+      const confirmed = state.turns.at(-1)!.responseText;
+      assert.doesNotMatch(confirmed, /AI assistant|recorded for quality|What would you like to know/i);
+      assert.match(confirmed, profile.status, `${profile.name} yes should continue the open issue`);
+      if ("existingTicket" in profile) {
+        assert.doesNotMatch(confirmed, profile.wrongTicket);
+        assert.doesNotMatch(confirmed, /Shall I create|after you approve/i);
+      }
+
+      state = await applyCustomerTurn(state, profile.statusAsk, { createTicket });
+      const status = state.turns.at(-1)!.responseText;
+      assert.doesNotMatch(status, /What would you like to know|AI assistant|recorded for quality/i);
+      assert.match(status, profile.status, `${profile.name} status ask should stay on the case`);
+      if ("existingTicket" in profile) assert.doesNotMatch(status, profile.wrongTicket);
+
+      state = await applyCustomerTurn(state, "I want to talk to a human agent.", { createTicket });
+      const human = state.turns.at(-1)!.responseText;
+      assert.doesNotMatch(human, /What would you like to know|AI assistant|recorded for quality/i);
+      assert.match(human, /person|team|ticket|human review|pickup support|payment support|status/i);
+      if ("existingTicket" in profile) {
+        assert.match(human, profile.existingTicket.label);
+        assert.doesNotMatch(human, /Shall I create|after you approve/i);
+        assert.doesNotMatch(human, profile.wrongTicket);
+      }
+
+      state = await applyCustomerTurn(state, "Yes.", { createTicket });
+      const yes = state.turns.at(-1)!.responseText;
+      assert.doesNotMatch(yes, /What would you like to know|I can help with a VelaWear order/i);
+
+      state = await applyCustomerTurn(state, "What next?", { createTicket });
+      const next = state.turns.at(-1)!.responseText;
+      assert.doesNotMatch(next, /What would you like to know|I can help with a VelaWear order|AI assistant/i);
+      if ("existingTicket" in profile) {
+        assert.match(next, new RegExp(profile.existingTicket.ticketId));
+        assert.match(next, profile.existingTicket.label);
+        assert.doesNotMatch(next, profile.wrongTicket);
+        assert.doesNotMatch(next, /this refund/i);
+      }
+    }
+
+    let hindi = createState({ languageMode: "hi", selectedOrderId: "VW-1003" });
+    hindi = await applyCustomerTurn(hindi, "नमस्ते", { createTicket });
+    assert.match(hindi.turns.at(-1)!.responseText, /Kurta रिफंड|कुछ और/i);
+    hindi = await applyCustomerTurn(hindi, "हाँ", { createTicket });
+    assert.match(hindi.turns.at(-1)!.responseText, /RF-310|कामकाजी/i);
+    assert.doesNotMatch(hindi.turns.at(-1)!.responseText, /क्या जानना चाहते हैं|AI सहायक|समझ नहीं आया/i);
+  });
+
+  it("reopens an existing ticket for any order so a new chat does not drop the thread", async () => {
+    const createTicket = () => ({ ticketId: "CARE-VW-1004-logistics", created: false });
+    const findOpenTicket = (orderId: string) =>
+      orderId === "VW-1004" ? { ticketId: "CARE-VW-1004-logistics", type: "logistics" as const } : null;
+    let state = createState({ languageMode: "en", selectedOrderId: "VW-1004" });
+    state = await applyCustomerTurn(state, "Hello", { createTicket, findOpenTicket });
+    assert.equal(state.ticketId, "CARE-VW-1004-logistics");
+    assert.equal(state.ticketType, "logistics");
+    assert.match(state.turns.at(-1)!.responseText, /trousers return pickup/i);
+    assert.match(state.turns.at(-1)!.responseText, /pickup support ticket CARE-VW-1004-logistics/i);
+    assert.doesNotMatch(state.turns.at(-1)!.responseText, /payment support|this refund/i);
+
+    state = await applyCustomerTurn(state, "Yes.", { createTicket, findOpenTicket });
+    assert.match(state.turns.at(-1)!.responseText, /CARE-VW-1004-logistics|pickup support/i);
+    assert.doesNotMatch(state.turns.at(-1)!.responseText, /What would you like to know|payment support|this refund/i);
+  });
+
+  it("lets the customer switch away from the open issue without dumping case facts", async () => {
+    let state = createState({ languageMode: "en", selectedOrderId: "VW-1001" });
+    state = await applyCustomerTurn(state, "Hello", { createTicket: refusedTicket });
+    state = await applyCustomerTurn(state, "something else", { createTicket: refusedTicket });
+    const reply = state.turns.at(-1)!.responseText;
+    assert.doesNotMatch(reply, /AI assistant|RF-104|₹1,999/i);
+    assert.match(reply, /what you need|return|refund/i);
+    assert.equal(state.awaitingIssueConfirm, false);
+    assert.equal(state.turns.at(-1)!.disclosed, false);
   });
 });
 

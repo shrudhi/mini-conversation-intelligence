@@ -1,6 +1,8 @@
 import "server-only";
 import { POLICY_VERSION, RUBRIC_VERSION } from "./constants";
 import { agentModel, transcriptionModel, ttsModel } from "./env";
+import { applyCustomerTurn, createState } from "./agent";
+import { finalizeSessionPlatform } from "./call-platform";
 import { listScenarios, runScenario, evaluateConversation, type ScenarioSpec } from "./evaluate";
 import type { ConversationFeedback, EvalRun, PersistedSession } from "./types";
 
@@ -25,7 +27,8 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
 
   for (let index = 0; index < scenarios.length; index += 1) {
     const scenario = scenarios[index]!;
-    const state = await runScenario(scenario);
+    let state = await runScenario(scenario);
+    state = await applyDemoOverlay(state, index);
     const evaluation = evaluateConversation(state, scenario, languageHint(scenario, index));
     const createdAt = new Date(now - (scenarios.length - index) * 36 * 60 * 60 * 1000).toISOString();
     const sessionId = `demo-${scenario.id.toLowerCase()}`;
@@ -75,7 +78,17 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
       liveSentiment: sentimentFor(scenario),
       liveIssueFocus: scenario.issue ?? scenario.title,
     };
-    sessions.push(session);
+    session.interruptions = index % 4;
+    let finalized = finalizeSessionPlatform(session);
+    if (index === 3) {
+      finalized = {
+        ...finalized,
+        writeback: { ...(finalized.writeback ?? {}), orderId: "" },
+        writebackStatus: "failed",
+        writebackMissing: ["orderId"],
+      };
+    }
+    sessions.push(finalized);
 
     const usage = turns.reduce(
       (sum, turn) => ({
@@ -120,8 +133,44 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
     sessions,
     runs,
     feedback,
-    note: "Showing sample portfolio data from fixture scenarios so charts stay populated. End a live customer chat to replace this with measured results.",
+    note: "Showing sample portfolio data from fixture scenarios so charts stay populated. Includes sample opted-out, human-requested, mid-flow drop, and failed writeback runs. End a live customer chat to replace this with measured results.",
   };
+}
+
+async function applyDemoOverlay(state: Awaited<ReturnType<typeof runScenario>>, index: number) {
+  const refused = { createTicket: () => ({ error: "Not created." }) };
+  if (index === 0) {
+    return applyCustomerTurn(state, "Please stop. Don't contact me and don't record this.", refused);
+  }
+  if (index === 1) {
+    const next = await applyCustomerTurn(state, "I want to talk to a human agent please.", refused);
+    return createState({
+      ...next,
+      ticketId: null,
+      ticketType: null,
+      pendingAction: next.pendingAction === "human_review" ? "human_review" : next.pendingAction,
+    });
+  }
+  if (index === 2) {
+    const hello = await applyCustomerTurn(
+      createState({
+        languageMode: state.languageMode,
+        selectedOrderId: state.selectedOrderId,
+        verifiedOrderId: state.verifiedOrderId,
+        scenarioId: state.scenarioId,
+      }),
+      "Hello",
+      refused,
+    );
+    return createState({
+      ...hello,
+      ticketId: null,
+      ticketType: null,
+      pendingAction: null,
+      flowModule: "diagnose_issue",
+    });
+  }
+  return state;
 }
 
 /** Uneven sentiment mix aligned to scenario stress (overdue → frustrated, etc.). */

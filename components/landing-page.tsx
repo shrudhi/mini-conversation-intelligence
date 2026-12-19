@@ -3,6 +3,12 @@
 import { SiteFooter } from "@/components/site-footer";
 import { customerAvatarSrc } from "@/lib/avatars";
 
+function formatCallback(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
 export type LandingCard = {
   customerId: string;
   customerName: string;
@@ -16,6 +22,12 @@ export type LandingCard = {
   amountLabel: string;
   priority: { level: string; label: string };
   preferredLanguage: string;
+  activeIncident?: {
+    ticketId: string;
+    assignedTeam: string;
+    followUpLabel: string;
+    expectedCallbackAt?: string | null;
+  } | null;
 };
 
 type LandingPageProps = {
@@ -23,6 +35,7 @@ type LandingPageProps = {
   selectedKey: string | null;
   onSelectCustomer: (customerId: string, orderId: string) => void;
   onOpenSupport: () => void;
+  onOpenDesk: () => void;
   onOpenDashboard: () => void;
   onOpenSupportQa: () => void;
   onOpenSettings: () => void;
@@ -34,6 +47,7 @@ export function LandingPage({
   selectedKey,
   onSelectCustomer,
   onOpenSupport,
+  onOpenDesk,
   onOpenDashboard,
   onOpenSupportQa,
   onOpenSettings,
@@ -52,6 +66,9 @@ export function LandingPage({
           <nav className="landing-links" aria-label="Primary">
             <button type="button" className="landing-link active" onClick={onOpenSupport}>
               Customer support
+            </button>
+            <button type="button" className="landing-link" onClick={onOpenDesk}>
+              Human desk
             </button>
             <button type="button" className="landing-link" onClick={onOpenDashboard}>
               Performance dashboard
@@ -131,6 +148,14 @@ export function LandingPage({
                       {card.segment} · {card.title}
                     </p>
                     <p className="access-blurb">{card.customerProblem}</p>
+                    {card.activeIncident ? (
+                      <p className="access-ticket">
+                        {card.activeIncident.ticketId} · {card.activeIncident.assignedTeam} · {card.activeIncident.followUpLabel}
+                        {card.activeIncident.expectedCallbackAt
+                          ? ` · Callback ${formatCallback(card.activeIncident.expectedCallbackAt)}`
+                          : ""}
+                      </p>
+                    ) : null}
                   </div>
                   <span className="access-go" aria-hidden="true">
                     →
@@ -161,6 +186,14 @@ export function LandingPage({
                         {card.segment} · {card.title}
                       </p>
                       <p className="access-blurb">{card.customerProblem}</p>
+                      {card.activeIncident ? (
+                        <p className="access-ticket">
+                          {card.activeIncident.ticketId} · {card.activeIncident.assignedTeam} · {card.activeIncident.followUpLabel}
+                          {card.activeIncident.expectedCallbackAt
+                            ? ` · Callback ${formatCallback(card.activeIncident.expectedCallbackAt)}`
+                            : ""}
+                        </p>
+                      ) : null}
                     </div>
                     <span className="access-go" aria-hidden="true">
                       →

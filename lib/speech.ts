@@ -43,16 +43,10 @@ export async function transcribeAudio(
 /** Prefer a shorter spoken line so TTS returns faster while the UI can still show the full reply. */
 export function spokenUtterance(text: string, maxChars = 420): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
-  if (cleaned.length <= maxChars) return cleaned;
-  const sentences = cleaned.split(/(?<=[।.!?])\s+/).filter(Boolean);
-  let out = "";
-  for (const sentence of sentences) {
-    const next = out ? `${out} ${sentence}` : sentence;
-    if (next.length > maxChars) break;
-    out = next;
-    if (out.length >= 180) break;
-  }
-  return (out || cleaned.slice(0, maxChars)).trim();
+  const sentences = cleaned.split(/(?<=[।.!?])\s+/).filter(Boolean).slice(0, 2);
+  const short = (sentences.join(" ") || cleaned).trim();
+  if (short.length <= maxChars) return short;
+  return short.slice(0, maxChars).trim();
 }
 
 export async function synthesizeSpeech(
@@ -70,6 +64,33 @@ export async function synthesizeSpeech(
     instructions: speechInstructions(language),
   });
   return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Stream 24 kHz 16-bit mono PCM so playback can start on the first audio chunk. */
+export async function synthesizeSpeechStream(
+  text: string,
+  language: ReplyLanguage,
+  options: { voice?: string } = {},
+): Promise<ReadableStream<Uint8Array>> {
+  const client = createOpenAI();
+  const voice = options.voice?.trim() || ttsVoice();
+  const response = await client.audio.speech.create({
+    model: ttsModel(),
+    voice,
+    input: spokenUtterance(text).slice(0, 1200),
+    response_format: "pcm",
+    instructions: speechInstructions(language),
+  });
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    });
+  }
+  return response.body;
 }
 
 function speechInstructions(language: ReplyLanguage): string {

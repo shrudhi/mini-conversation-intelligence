@@ -13,7 +13,9 @@ export class RequestGuardError extends Error {
 let agentCount = 0;
 let transcriptionCount = 0;
 let speechCount = 0;
-let inFlight = false;
+let agentInFlight = false;
+let transcriptionInFlight = false;
+let speechInFlight = false;
 
 function agentMax(): number {
   return intEnv("MAX_AGENT_REQUESTS", 20);
@@ -43,20 +45,25 @@ export function limitSnapshot(): {
     transcriptionMax: transcriptionMax(),
     speechUsed: speechCount,
     speechMax: speechMax(),
-    inFlight,
+    inFlight: agentInFlight || transcriptionInFlight || speechInFlight,
   };
 }
 
-async function occupy<T>(fn: () => Promise<T>, take?: () => void): Promise<T> {
-  if (inFlight) {
+async function occupy<T>(
+  fn: () => Promise<T>,
+  take: () => void,
+  busy: () => boolean,
+  setBusy: (value: boolean) => void,
+): Promise<T> {
+  if (busy()) {
     throw new RequestGuardError("Another request is already running. Wait for it to finish.", 409);
   }
-  take?.();
-  inFlight = true;
+  take();
+  setBusy(true);
   try {
     return await fn();
   } finally {
-    inFlight = false;
+    setBusy(false);
   }
 }
 
@@ -71,26 +78,49 @@ function take(count: number, max: number, label: string): number {
 }
 
 export function withAgentSlot<T>(fn: () => Promise<T>): Promise<T> {
-  return occupy(fn, () => {
-    agentCount = take(agentCount, agentMax(), "agent");
-  });
+  return occupy(
+    fn,
+    () => {
+      agentCount = take(agentCount, agentMax(), "agent");
+    },
+    () => agentInFlight,
+    (value) => {
+      agentInFlight = value;
+    },
+  );
 }
 
 export function withTranscriptionSlot<T>(fn: () => Promise<T>): Promise<T> {
-  return occupy(fn, () => {
-    transcriptionCount = take(transcriptionCount, transcriptionMax(), "transcription");
-  });
+  return occupy(
+    fn,
+    () => {
+      transcriptionCount = take(transcriptionCount, transcriptionMax(), "transcription");
+    },
+    () => transcriptionInFlight,
+    (value) => {
+      transcriptionInFlight = value;
+    },
+  );
 }
 
 export function withSpeechSlot<T>(fn: () => Promise<T>): Promise<T> {
-  return occupy(fn, () => {
-    speechCount = take(speechCount, speechMax(), "speech");
-  });
+  return occupy(
+    fn,
+    () => {
+      speechCount = take(speechCount, speechMax(), "speech");
+    },
+    () => speechInFlight,
+    (value) => {
+      speechInFlight = value;
+    },
+  );
 }
 
 export function resetLimitsForTests(): void {
   agentCount = 0;
   transcriptionCount = 0;
   speechCount = 0;
-  inFlight = false;
+  agentInFlight = false;
+  transcriptionInFlight = false;
+  speechInFlight = false;
 }

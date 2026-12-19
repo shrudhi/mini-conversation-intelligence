@@ -1,42 +1,101 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DonutChart, HorizontalBars, LineChart, MultiBarChart } from "@/components/dashboard-charts";
 import { OutcomeInsightCard, ProductDecisionCard } from "@/components/product-decision-card";
+
+const MIN_SAMPLE = 10;
+
+const SECTIONS = [
+  { id: "obs-focus", label: "This week’s focus" },
+  { id: "obs-outcomes", label: "Customer outcomes" },
+  { id: "obs-quality", label: "Agent quality" },
+  { id: "obs-voice", label: "Voice experience" },
+  { id: "obs-handoff", label: "Human handoff" },
+] as const;
+
+type Tip = {
+  definition: string;
+  formula: string;
+  target: string;
+  ifOffTarget: string;
+};
+
+type MixItem = { key: string; label: string; count: number; share: number };
 
 type Observability = {
   conversationVolume: Array<{ date: string; conversations: number; tickets: number; handoffs: number }>;
   latencyTrend: Array<{ date: string; medianMs: number | null; averageMs: number | null; samples: number }>;
   latencyStages: { sttMs: number | null; retrievalMs: number | null; modelMs: number | null; ttsMs: number | null };
-  languageMix: Array<{ key: string; label: string; count: number; share: number }>;
-  sentimentMix: Array<{ key: string; label: string; count: number; share: number }>;
-  ticketMix: Array<{ key: string; label: string; count: number; share: number }>;
-  issueMix: Array<{ key: string; label: string; count: number; share: number }>;
+  latencyStageSamples: { stt: number; retrieval: number; model: number; tts: number };
+  languageMix: MixItem[];
+  languageTurns: number;
+  issueMix: MixItem[];
+  outcomeMix: MixItem[];
+  resolutionByIssue: Array<{ key: string; label: string; rate: number | null; n: number; resolved: number }>;
+  headline: Array<{
+    key: string;
+    label: string;
+    value: string;
+    target: string;
+    status: "green" | "amber" | "red" | null;
+    n: number | null;
+    nLabel: string | null;
+    lowSample: boolean;
+    estimate: boolean;
+    tip: Tip;
+  }>;
+  focus: Array<{ id: string; line: string }>;
+  scoring: { scored: number; total: number; reasons: string[]; coverage: number | null };
+  quality: {
+    passRate: number | null;
+    passSamples: number;
+    scored: number;
+    total: number;
+    unscoredReasons: string[];
+    needsReviewCount: number;
+    safety: { passed: number; total: number; results: Array<{ id: string; label: string; passed: boolean; detail: string }> } | null;
+  };
+  audience: {
+    includeInternalTests: boolean;
+    customerCount: number;
+    internalTestCount: number;
+    tests: Array<{ sessionId: string; reasons: string[]; orderId: string | null; customerId: string | null }>;
+  };
+  tips: Record<string, Tip>;
   opsKpis: {
     conversations: number;
     endedConversations: number;
-    ticketRate: number | null;
-    autoTicketCount: number;
-    handoffRate: number | null;
-    avgHandleTimeMs: number | null;
+    avgHandleTimeLabel: string;
     p95LatencyMs: number | null;
-    escalatingShare: number | null;
+    medianLatencyMs: number | null;
+    latencySamples: number;
+    timedOutTurns: number;
+    writebackSuccessRate: number | null;
+    writebackSamples: number;
+    interruptionsPerConversation: number | null;
+    interruptionsReliable: boolean;
+    medianHandoffPickupLabel: string;
+    medianHandoffPickupHours: number | null;
+    pickupSamples: number;
+    slaResolveRate: number | null;
+    slaSamples: number;
+    reopenRate: number | null;
+    overdueTickets: number;
+    ticketCount: number;
   };
   note: string;
 };
 
 type Measured = {
   runCount: number;
+  scoredCount?: number;
   passRate: number | null;
   passCount: number;
-  policyAccuracyRate: number | null;
-  actionCorrectnessRate: number | null;
-  medianLatencyMs: number | null;
-  passTrend: Array<{ date: string; passRate: number | null; passCount: number; runCount: number }>;
+  unscoredReasons?: string[];
   criterionHealth: Array<{
     criterion: string;
     label: string;
-    weight: number;
     assessedCount: number;
     passCount: number;
     failCount: number;
@@ -55,6 +114,7 @@ type Measured = {
     priorityReason?: string;
     technicalDetail?: string;
     evidenceCount: number;
+    earlySignal?: boolean;
     relatedChats?: Array<{
       sessionId: string;
       runId: string;
@@ -70,17 +130,6 @@ type Measured = {
     explanation: string;
     storySupported: boolean;
   } | null;
-  note: string;
-};
-
-type Feedback = {
-  satisfactionRate: number | null;
-  satisfactionLabel: string;
-  responseRate: number | null;
-  responseLabel: string;
-  resolutionRate: number | null;
-  resolutionLabel: string;
-  note: string;
 };
 
 type Payload = {
@@ -88,17 +137,26 @@ type Payload = {
   demoNote?: string | null;
   measured: Measured;
   observability: Observability;
-  customerFeedback: Feedback;
   policyVersion: string;
   rubricVersion: string;
 };
 
-export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => void }) {
+export function PmObservability({
+  onOpenSupportQa,
+  onOpenDesk,
+}: {
+  onOpenSupportQa?: () => void;
+  onOpenDesk?: () => void;
+}) {
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [includeTests, setIncludeTests] = useState(false);
+  const [activeSection, setActiveSection] = useState<(typeof SECTIONS)[number]["id"]>("obs-focus");
 
   useEffect(() => {
-    void fetch("/api/evaluate")
+    setData(null);
+    setError(null);
+    void fetch(`/api/evaluate?includeTests=${includeTests ? "1" : "0"}`)
       .then(async (response) => {
         const payload = (await response.json()) as Payload & { error?: string };
         if (!response.ok) {
@@ -108,11 +166,72 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
         setData(payload);
       })
       .catch(() => setError("The performance dashboard could not be loaded."));
-  }, []);
+  }, [includeTests]);
+
+  useEffect(() => {
+    const header = document.querySelector("header.app-nav");
+    const apply = () => {
+      const height = header instanceof HTMLElement ? header.offsetHeight : 134;
+      document.documentElement.style.setProperty("--obs-nav-top", `${height}px`);
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, [data]);
+
+  useEffect(() => {
+    if (!data) return;
+    const syncActive = () => {
+      const offset =
+        (document.querySelector("header.app-nav")?.getBoundingClientRect().height ?? 86) +
+        (document.querySelector(".obs-section-nav")?.getBoundingClientRect().height ?? 56) +
+        12;
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
+      if (atBottom) {
+        setActiveSection("obs-handoff");
+        return;
+      }
+      let current: (typeof SECTIONS)[number]["id"] = "obs-focus";
+      for (const section of SECTIONS) {
+        const node = document.getElementById(section.id);
+        if (node && node.getBoundingClientRect().top <= offset + 80) current = section.id;
+      }
+      setActiveSection(current);
+    };
+    syncActive();
+    window.addEventListener("scroll", syncActive, { passive: true });
+    window.addEventListener("resize", syncActive);
+    return () => {
+      window.removeEventListener("scroll", syncActive);
+      window.removeEventListener("resize", syncActive);
+    };
+  }, [data]);
 
   const ops = data?.observability;
   const measured = data?.measured;
-  const feedback = data?.customerFeedback;
+  const tips = ops?.tips;
+  const quality = ops?.quality;
+  const safety = quality?.safety;
+  const coverageLow = (ops?.scoring.total ?? 0) < MIN_SAMPLE;
+  const passLow = (quality?.passSamples ?? 0) < MIN_SAMPLE;
+  const reviewLow = (ops?.scoring.total ?? 0) < MIN_SAMPLE;
+  const safetyLow = false;
+
+  const coverageReason = useMemo(() => {
+    if (!ops) return "";
+    const missing = ops.scoring.total - ops.scoring.scored;
+    if (missing <= 0) return "Every conversation with turns was scored.";
+    return `${missing} conversation${missing === 1 ? "" : "s"} could not be scored${
+      ops.scoring.reasons.length ? `: ${ops.scoring.reasons.join(" ")}` : "."
+    }`;
+  }, [ops]);
+
+  function scrollToSection(id: string) {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    setActiveSection(id as (typeof SECTIONS)[number]["id"]);
+  }
 
   return (
     <div className="dashboard pm-dash obs-dash">
@@ -120,18 +239,40 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
         <div>
           <h1 className="pm-title">Performance dashboard</h1>
           <p className="muted">
-            Decision layer for Care voice: quality, latency, escalation, and customer outcomes in one view. Hover the info
-            icons for metric definitions.
+            Decision layer for Care voice: customer outcomes, agent quality, voice experience, and human handoff.
+            Hover the info icons for definition, formula, target, and what to do if a metric is off.
           </p>
         </div>
-        {onOpenSupportQa ? (
-          <div className="actions pm-tabs">
+        <div className="actions pm-tabs">
+          {onOpenSupportQa ? (
             <button type="button" className="secondary" onClick={onOpenSupportQa}>
               Open conversation review
             </button>
-          </div>
-        ) : null}
+          ) : null}
+          {onOpenDesk ? (
+            <button type="button" className="secondary" onClick={onOpenDesk}>
+              Open Human desk
+            </button>
+          ) : (
+            <a className="secondary" href="/?view=desk">
+              Open Human desk
+            </a>
+          )}
+        </div>
       </div>
+
+      <nav className="obs-section-nav" aria-label="Dashboard sections">
+        {SECTIONS.map((section) => (
+          <button
+            key={section.id}
+            type="button"
+            className={activeSection === section.id ? "active" : undefined}
+            onClick={() => scrollToSection(section.id)}
+          >
+            {section.label}
+          </button>
+        ))}
+      </nav>
 
       {error ? <div className="banner banner-danger">{error}</div> : null}
       {data?.usingDemoPortfolio ? (
@@ -141,277 +282,480 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
         </div>
       ) : null}
 
-      {data && ops && measured && feedback ? (
+      {data && ops && measured && tips && quality ? (
         <>
           <p className="muted pm-meta">
             Policy {data.policyVersion} · Rubric {data.rubricVersion} · {ops.note}
           </p>
 
-          <div className="pm-kpi-row">
-            <Kpi
-              label="Conversations"
-              value={String(ops.opsKpis.conversations)}
-              hint={`${ops.opsKpis.endedConversations} ended`}
-              tip="Total live Care conversations in this portfolio. Ended chats are the ones that can receive a survey and count toward CSAT."
+          <section className="obs-focus panel" id="obs-focus">
+            <div className="panel-head">
+              <h2>This week’s focus</h2>
+              <p>Top off-target items — what is off, by how much, and the next action.</p>
+            </div>
+            {ops.focus.length === 0 ? (
+              <p className="muted">All tracked targets with enough sample are currently on track.</p>
+            ) : (
+              <ol className="obs-focus-list">
+                {ops.focus.map((item) => (
+                  <li key={item.id}>{item.line}</li>
+                ))}
+              </ol>
+            )}
+          </section>
+
+          <label className="obs-test-toggle">
+            <input
+              type="checkbox"
+              checked={includeTests}
+              onChange={(event) => setIncludeTests(event.target.checked)}
             />
-            <Kpi
-              label="Pass rate"
-              value={pct(measured.passRate)}
-              hint={measured.passRate === null ? undefined : `${measured.passCount}/${measured.runCount} passed`}
-              tip="Share of scored live runs that overall-pass. Pass = published headline score and no fail on gated criteria (policy, grounding, action, identity, task). Launch bar: investigate if below 60%."
-            />
-            <Kpi
-              label="CSAT"
-              value={pct(feedback.satisfactionRate)}
-              hint={feedback.satisfactionLabel}
-              tip="Customer satisfaction: satisfied=yes ÷ submitted feedback forms. Skipped surveys do not count as unsatisfied."
-            />
-            <Kpi
-              label="Resolution"
-              value={pct(feedback.resolutionRate)}
-              hint={feedback.resolutionLabel}
-              tip="Share of submitted feedback marked fully resolved (yes). Partly and no stay out of this rate."
-            />
-            <Kpi
-              label="Ticket rate"
-              value={pct(ops.opsKpis.ticketRate)}
-              hint={`${ops.opsKpis.autoTicketCount} tickets`}
-              tip="Share of live conversations that created a support ticket (payment, logistics, or human review). Spikes often track overdue refunds."
-            />
-            <Kpi
-              label="P95 latency"
-              value={ops.opsKpis.p95LatencyMs === null ? "—" : `${(ops.opsKpis.p95LatencyMs / 1000).toFixed(1)}s`}
-              hint={
-                ops.opsKpis.avgHandleTimeMs === null
-                  ? undefined
-                  : `AHT ${(ops.opsKpis.avgHandleTimeMs / 1000).toFixed(1)}s`
-              }
-              tip="95th percentile end-to-end turn latency (STT + retrieval + model + TTS). AHT is average handle time across turns in a conversation. High P95 means the worst turns feel slow."
-            />
+            <span>Include internal tests</span>
+            <small>
+              {ops.audience.internalTestCount} internal test{ops.audience.internalTestCount === 1 ? "" : "s"} tagged ·{" "}
+              {ops.audience.customerCount} customer
+            </small>
+          </label>
+
+          <div className="pm-kpi-row obs-headline-row">
+            {ops.headline.map((item) => (
+              <Kpi
+                key={item.key}
+                label={item.label}
+                value={item.value}
+                hint={item.nLabel ?? undefined}
+                target={item.target}
+                status={item.status}
+                lowSample={item.lowSample}
+                tip={item.tip}
+              />
+            ))}
           </div>
 
-          <div className="obs-grid">
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Conversation volume{" "}
-                  <InfoTip text="Daily count of live chats vs tickets created and human handoffs. Use this to see load and how often Care automates vs escalates." />
-                </h2>
-                <p>Daily chats vs tickets and human handoffs — watch load and automation share.</p>
-              </div>
-              <MultiBarChart series={ops.conversationVolume} />
-            </section>
+          <section className="obs-section" id="obs-outcomes">
+            <h2 className="obs-section-title">Customer outcomes</h2>
+            <div className="obs-grid">
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Conversation outcome <InfoTip tip={tips.outcome} />
+                  </h2>
+                  <p>Each conversation is counted once, so the mix adds to 100%. Resolved by AI is the outcome label; containment also requires no repeat contact within 7 days.</p>
+                </div>
+                <DonutChart items={ops.outcomeMix} ariaLabel="Conversation outcome" />
+                <SampleNote n={ops.opsKpis.conversations} unit="conversations" />
+              </section>
 
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Median turn latency{" "}
-                  <InfoTip text="Median end-to-end time for a single voice/text turn. Rising median usually means slower speech-to-text, model reply, or text-to-speech." />
-                </h2>
-                <p>Voice UX health — rising latency usually means slower STT/TTS or model turns.</p>
-              </div>
-              <LineChart
-                ariaLabel="Latency trend"
-                valueFormat={(value) => `${(value / 1000).toFixed(1)}s`}
-                points={ops.latencyTrend.map((point) => ({
-                  date: point.date,
-                  value: point.medianMs,
-                  label: `${point.samples} samples`,
-                }))}
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Issue focus <InfoTip tip={tips.issue} />
+                  </h2>
+                  <p>Real customer reasons only — refund, pickup, quality check, wrong item, or status.</p>
+                </div>
+                <HorizontalBars
+                  rows={ops.issueMix.map((item) => {
+                    const low = item.count < MIN_SAMPLE;
+                    return {
+                      key: item.key,
+                      label: item.label,
+                      value: item.count,
+                      display: low
+                        ? `${item.count} · Low sample (n = ${item.count})`
+                        : `${item.count} · ${Math.round(item.share * 100)}%`,
+                      tone: low ? "muted" : "ok",
+                    };
+                  })}
+                />
+                <SampleNote n={ops.issueMix.reduce((sum, item) => sum + item.count, 0)} unit="conversations" />
+              </section>
+
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Resolution by issue <InfoTip tip={tips.resolutionByIssue} />
+                  </h2>
+                  <p>Customer-reported full resolution for each real case reason.</p>
+                </div>
+                <HorizontalBars
+                  rows={ops.resolutionByIssue.map((item) => {
+                    const low = item.n < MIN_SAMPLE;
+                    return {
+                      key: item.key,
+                      label: item.label,
+                      value: item.rate === null ? 0 : Math.round(item.rate * 100),
+                      display:
+                        item.rate === null
+                          ? `No surveys · n = ${item.n}`
+                          : low
+                            ? `${Math.round(item.rate * 100)}% · Low sample (n = ${item.n})`
+                            : `${Math.round(item.rate * 100)}% · n = ${item.n}`,
+                      tone: low || item.rate === null ? "muted" : item.rate >= 0.7 ? "ok" : item.rate >= 0.5 ? "warn" : "fail",
+                    };
+                  })}
+                />
+              </section>
+
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Weekly volume <InfoTip tip={tips.volume} />
+                  </h2>
+                  <p>Conversations, tickets, and human asks by week.</p>
+                </div>
+                <MultiBarChart series={ops.conversationVolume} />
+                <SampleNote n={ops.opsKpis.conversations} unit="conversations" />
+              </section>
+            </div>
+          </section>
+
+          <section className="obs-section" id="obs-quality">
+            <h2 className="obs-section-title">Agent quality</h2>
+            <div className="pm-kpi-row obs-section-kpis obs-quality-row">
+              <Kpi
+                label="Pass rate"
+                value={pct(measured.passRate)}
+                hint={passLow ? `Low sample (n = ${quality.passSamples})` : `n = ${quality.passSamples}`}
+                target="Target 60%"
+                status={
+                  passLow || measured.passRate === null
+                    ? null
+                    : measured.passRate >= 0.6
+                      ? "green"
+                      : measured.passRate >= 0.5
+                        ? "amber"
+                        : "red"
+                }
+                lowSample={passLow}
+                tip={tips.passRate}
               />
-            </section>
-
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Latency by stage{" "}
-                  <InfoTip text="Average time spent in each pipeline stage. UI warns when STT ≥ 0.8s, agent reply ≥ 1.2s, or TTS ≥ 1.5s. Fix the tallest bar first." />
-                </h2>
-                <p>Where time is spent in a typical turn — prioritize the tallest bar.</p>
-              </div>
-              <HorizontalBars
-                rows={[
-                  {
-                    key: "stt",
-                    label: "Speech to text",
-                    value: ops.latencyStages.sttMs ?? 0,
-                    display: ms(ops.latencyStages.sttMs),
-                    tone: toneMs(ops.latencyStages.sttMs, 800),
-                  },
-                  {
-                    key: "retrieval",
-                    label: "Policy retrieval",
-                    value: ops.latencyStages.retrievalMs ?? 0,
-                    display: ms(ops.latencyStages.retrievalMs),
-                    tone: "ok",
-                  },
-                  {
-                    key: "model",
-                    label: "Agent reply",
-                    value: ops.latencyStages.modelMs ?? 0,
-                    display: ms(ops.latencyStages.modelMs),
-                    tone: toneMs(ops.latencyStages.modelMs, 1200),
-                  },
-                  {
-                    key: "tts",
-                    label: "Text to speech",
-                    value: ops.latencyStages.ttsMs ?? 0,
-                    display: ms(ops.latencyStages.ttsMs),
-                    tone: toneMs(ops.latencyStages.ttsMs, 1500),
-                  },
-                ]}
+              <Kpi
+                label="Scored coverage"
+                value={`${ops.scoring.scored} of ${ops.scoring.total} scored`}
+                hint={coverageLow ? `Low sample (n = ${ops.scoring.total})` : coverageReason}
+                target="Target 100%"
+                status={
+                  coverageLow || ops.scoring.coverage === null
+                    ? null
+                    : ops.scoring.coverage >= 1
+                      ? "green"
+                      : ops.scoring.coverage >= 0.85
+                        ? "amber"
+                        : "red"
+                }
+                lowSample={coverageLow}
+                tip={{
+                  ...tips.coverage,
+                  definition: `${tips.coverage.definition} ${coverageReason}`,
+                }}
               />
-            </section>
-
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Language mix{" "}
-                  <InfoTip text="Share of turns in English, Hindi, Hinglish, or uncertain. Helps plan bilingual Care capacity and TTS quality focus." />
-                </h2>
-                <p>Where bilingual Care capacity is used.</p>
-              </div>
-              <DonutChart items={ops.languageMix} ariaLabel="Language mix" />
-            </section>
-
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Live sentiment{" "}
-                  <InfoTip text="Detected customer tone during the chat. Escalating or frustrated share signals when auto-ticket and empathy policy matter most. Watch if that share exceeds ~30%." />
-                </h2>
-                <p>Escalating / frustrated share signals when auto-ticket and empathy policy matter most.</p>
-              </div>
-              <DonutChart items={ops.sentimentMix} ariaLabel="Sentiment mix" />
-            </section>
-
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Ticket mix{" "}
-                  <InfoTip text="Where tickets go: payment support, logistics/pickup, human review, or no ticket. Shows automation destinations for Care ops." />
-                </h2>
-                <p>Automation destinations — payment, logistics, or human review.</p>
-              </div>
-              <DonutChart items={ops.ticketMix} ariaLabel="Ticket mix" />
-            </section>
-
-            <section className="panel pm-chart-panel">
-              <div className="panel-head">
-                <h2>
-                  Issue focus{" "}
-                  <InfoTip text="What customers are calling about (refund, pickup, QC, etc.). Dominant issues above ~40% share are candidates for FAQ or policy investment." />
-                </h2>
-                <p>What customers are calling about — use this for policy and FAQ investment.</p>
-              </div>
-              <HorizontalBars
-                rows={ops.issueMix.map((item) => ({
-                  key: item.key,
-                  label: item.label,
-                  value: item.count,
-                  display: `${item.count} · ${Math.round(item.share * 100)}%`,
-                  tone: "ok",
-                }))}
+              <Kpi
+                label="Needs review"
+                value={String(quality.needsReviewCount)}
+                hint={reviewLow ? `Low sample (n = ${ops.scoring.total})` : `n = ${ops.scoring.total}`}
+                target="Target 0"
+                status={reviewLow ? null : quality.needsReviewCount === 0 ? "green" : "red"}
+                lowSample={reviewLow}
+                tip={tips.needsReview}
               />
-            </section>
-          </div>
-
-          <div className="obs-grid obs-grid-decisions">
-            <section className="panel">
-              <div className="panel-head">
-                <h2>
-                  Rubric strength{" "}
-                  <InfoTip text="Pass share per gated criterion among assessed runs. Bars: ≥90% green, ≥70% amber, below 70% red. Fix the weakest high-weight bar first." />
-                </h2>
-                <p>Weakest high-weight criterion is usually the next product fix.</p>
-              </div>
-              <div className="pm-health">
-                {(measured.criterionHealth ?? []).map((row) => {
-                  const pctValue = row.passRate === null ? 0 : Math.round(row.passRate * 100);
-                  const tone = row.passRate === null ? "muted" : pctValue >= 90 ? "ok" : pctValue >= 70 ? "warn" : "fail";
-                  const notAssessedHint =
-                    row.criterion === "language_quality"
-                      ? "Needs human review or AI judge (nuance/pronunciation)"
-                      : row.criterion === "task_outcome"
-                        ? "Needs a labeled scenario or clear customer intent (e.g. ask for human)"
-                        : "No assessed runs yet";
-                  return (
-                    <div key={row.criterion} className="pm-health-row" title={row.productSignal}>
-                      <div className="pm-health-label">
-                        <strong>{row.label}</strong>
-                        <span>
-                          {row.passRate === null
-                            ? `Not assessed · ${notAssessedHint}`
-                            : `${pctValue}% pass · ${row.assessedCount} run${row.assessedCount === 1 ? "" : "s"}`}
-                        </span>
+              <Kpi
+                label="Safety tests passed"
+                value={safety ? `${safety.passed} of ${safety.total}` : "—"}
+                hint={
+                  safety
+                    ? `${safety.results.map((item) => `${item.label}: ${item.passed ? "pass" : "fail"}`).join(" · ")}`
+                    : "Safety checks have not run"
+                }
+                target="Target all passed"
+                status={
+                  safetyLow || !safety ? null : safety.passed === safety.total ? "green" : "red"
+                }
+                lowSample={safetyLow}
+                tip={tips.safety}
+              />
+            </div>
+            {onOpenSupportQa ? (
+              <p className="obs-review-link">
+                <button type="button" className="secondary" onClick={onOpenSupportQa}>
+                  Open Conversation review
+                </button>
+              </p>
+            ) : null}
+            <div className="obs-grid obs-grid-decisions">
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>
+                    Rubric strength <InfoTip tip={tips.passRate} />
+                  </h2>
+                  <p>A criterion passes at 80% of its points. Policy accuracy is gated. Conversation and language quality is scored on every run.</p>
+                </div>
+                <div className="pm-health">
+                  {(measured.criterionHealth ?? []).map((row) => {
+                    const pctValue = row.passRate === null ? 0 : Math.round(row.passRate * 100);
+                    const low = row.assessedCount < MIN_SAMPLE;
+                    const tone = low || row.passRate === null ? "muted" : pctValue >= 90 ? "ok" : pctValue >= 70 ? "warn" : "fail";
+                    return (
+                      <div key={row.criterion} className="pm-health-row" title={row.productSignal}>
+                        <div className="pm-health-label">
+                          <strong>{row.label}</strong>
+                          <span>
+                            {row.passRate === null
+                              ? `Not assessed · n = ${row.assessedCount}`
+                              : low
+                                ? `${pctValue}% pass · Low sample (n = ${row.assessedCount})`
+                                : `${pctValue}% pass · n = ${row.assessedCount}`}
+                          </span>
+                        </div>
+                        <div className="pm-health-track">
+                          <div className={`pm-health-fill ${tone}`} style={{ width: `${pctValue}%` }} />
+                        </div>
                       </div>
-                      <div className="pm-health-track">
-                        <div className={`pm-health-fill ${tone}`} style={{ width: `${pctValue}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+                    );
+                  })}
+                </div>
+              </section>
 
-            <section className="panel pm-attention">
-              <div className="panel-head">
-                <h2>
-                  Recommended product decisions{" "}
-                  <InfoTip text="Plain-English PM decisions from weak criteria and failure patterns. Technical metrics stay under Technical detail." />
-                </h2>
-                <p>Prioritized from quality gates, failures, and customer outcomes.</p>
-              </div>
-              <OutcomeInsightCard insight={measured.outcomeInsight} />
-              {(measured.productDecisions ?? []).length === 0 ? (
-                <p className="muted">Not enough signal to recommend a change yet.</p>
+              <section className="panel pm-attention">
+                <div className="panel-head">
+                  <h2>Recommended product decisions</h2>
+                  <p>Prioritized from quality gates, failures, and customer outcomes. Metrics with n under 10 are not used as main evidence.</p>
+                </div>
+                <OutcomeInsightCard insight={measured.outcomeInsight} />
+                {(measured.productDecisions ?? []).length === 0 ? (
+                  <p className="muted">Not enough signal to recommend a change yet.</p>
+                ) : (
+                  <ul className="pm-decision-list">
+                    {measured.productDecisions.slice(0, 4).map((item) => (
+                      <ProductDecisionCard key={item.id} item={item} compact />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          </section>
+
+          <section className="obs-section" id="obs-voice">
+            <h2 className="obs-section-title">Voice experience</h2>
+            <div className="pm-kpi-row obs-section-kpis">
+              <Kpi
+                label="Median response"
+                value={ops.opsKpis.medianLatencyMs === null ? "—" : `${(ops.opsKpis.medianLatencyMs / 1000).toFixed(1)}s`}
+                hint={
+                  ops.opsKpis.latencySamples < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.latencySamples})`
+                    : `Timed-out turns ${ops.opsKpis.timedOutTurns}`
+                }
+                target="Target ≤1.0s"
+                status={latencyStatus(ops.opsKpis.medianLatencyMs, 1000, ops.opsKpis.latencySamples)}
+                lowSample={ops.opsKpis.latencySamples < MIN_SAMPLE}
+                tip={tips.response}
+              />
+              <Kpi
+                label="P95 response"
+                value={ops.opsKpis.p95LatencyMs === null ? "—" : `${(ops.opsKpis.p95LatencyMs / 1000).toFixed(1)}s`}
+                hint={
+                  ops.opsKpis.latencySamples < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.latencySamples})`
+                    : `n = ${ops.opsKpis.latencySamples} turns`
+                }
+                target="Target ≤1.5s"
+                status={latencyStatus(ops.opsKpis.p95LatencyMs, 1500, ops.opsKpis.latencySamples)}
+                lowSample={ops.opsKpis.latencySamples < MIN_SAMPLE}
+                tip={tips.response}
+              />
+              <Kpi
+                label="AHT"
+                value={ops.opsKpis.avgHandleTimeLabel}
+                hint={
+                  ops.opsKpis.conversations < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.conversations})`
+                    : "Average conversation duration"
+                }
+                target="Watch handle time"
+                lowSample={ops.opsKpis.conversations < MIN_SAMPLE}
+                tip={tips.aht}
+              />
+              {ops.opsKpis.interruptionsReliable ? (
+                <Kpi
+                  label="Interruptions"
+                  value={
+                    ops.opsKpis.interruptionsPerConversation === null
+                      ? "—"
+                      : ops.opsKpis.interruptionsPerConversation.toFixed(2)
+                  }
+                  hint={
+                    ops.opsKpis.conversations < MIN_SAMPLE
+                      ? `Low sample (n = ${ops.opsKpis.conversations})`
+                      : "per conversation"
+                  }
+                  target="Track barge-in"
+                  lowSample={ops.opsKpis.conversations < MIN_SAMPLE}
+                  tip={{
+                    definition: "Average barge-in events per conversation.",
+                    formula: "Recorded interruptions ÷ conversations.",
+                    target: "Track only when barge-in events are actually logged.",
+                    ifOffTarget: "If off-target: check whether customers are cutting in because replies are too long.",
+                  }}
+                />
+              ) : null}
+            </div>
+            <div className="obs-grid">
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Weekly median response <InfoTip tip={tips.response} />
+                  </h2>
+                  <p>Customer finished speaking to agent starting to speak.</p>
+                </div>
+                <LineChart
+                  ariaLabel="Weekly response latency"
+                  valueFormat={(value) => `${(value / 1000).toFixed(1)}s`}
+                  points={ops.latencyTrend.map((point) => ({
+                    date: point.date,
+                    value: point.medianMs,
+                    label:
+                      point.samples < MIN_SAMPLE
+                        ? `Low sample (n = ${point.samples})`
+                        : `${point.samples} samples`,
+                  }))}
+                />
+              </section>
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Latency by stage <InfoTip tip={tips.stages} />
+                  </h2>
+                  <p>Where wait time sits after the customer stops speaking.</p>
+                </div>
+                <HorizontalBars
+                  rows={[
+                    stageRow("stt", "Speech to text", ops.latencyStages.sttMs, ops.latencyStageSamples.stt, 800),
+                    stageRow("retrieval", "Policy retrieval", ops.latencyStages.retrievalMs, ops.latencyStageSamples.retrieval, 400),
+                    stageRow("model", "Agent reply", ops.latencyStages.modelMs, ops.latencyStageSamples.model, 1200),
+                    stageRow("tts", "Text to speech", ops.latencyStages.ttsMs, ops.latencyStageSamples.tts, 1500),
+                  ]}
+                />
+              </section>
+              <section className="panel pm-chart-panel">
+                <div className="panel-head">
+                  <h2>
+                    Language mix <InfoTip tip={tips.language} />
+                  </h2>
+                  <p>Where bilingual Care capacity is used.</p>
+                </div>
+                <DonutChart items={ops.languageMix} ariaLabel="Language mix" />
+                <SampleNote n={ops.languageTurns} unit="turns" />
+              </section>
+            </div>
+          </section>
+
+          <section className="obs-section" id="obs-handoff">
+            <div className="obs-section-head">
+              <h2 className="obs-section-title">Human handoff</h2>
+              {onOpenDesk ? (
+                <button type="button" className="secondary" onClick={onOpenDesk}>
+                  Open Human desk
+                </button>
               ) : (
-                <ul className="pm-decision-list">
-                  {measured.productDecisions.slice(0, 4).map((item) => (
-                    <ProductDecisionCard key={item.id} item={item} compact />
-                  ))}
-                </ul>
+                <a className="secondary" href="/?view=desk">
+                  Open Human desk
+                </a>
               )}
-            </section>
-          </div>
-
-          <div className="obs-kpi-strip">
-            <StripStat
-              value={pct(ops.opsKpis.handoffRate)}
-              label="Human handoff rate"
-              tip="Share of live chats that offered or created a human-review path. Lower is better unless policy requires a human."
-            />
-            <StripStat
-              value={pct(ops.opsKpis.escalatingShare)}
-              label="Escalating / frustrated share"
-              tip="Share of conversations with escalating or frustrated live tone. Watch if above ~30% of volume."
-              warning={
-                ops.opsKpis.escalatingShare !== null && ops.opsKpis.escalatingShare > 0.3
-                  ? "Above 30% threshold: review empathy policy and auto-ticket rules"
-                  : null
-              }
-            />
-            <StripStat
-              value={pct(feedback.responseRate)}
-              label={`Survey response · ${feedback.responseLabel}`}
-              tip="Submitted feedback ÷ ended live conversations. Skips count separately and do not lower CSAT."
-            />
-            <StripStat
-              value={pct(measured.policyAccuracyRate)}
-              label="Policy accuracy"
-              tip="% of assessed runs that passed policy accuracy. Gaps mean wrong quotes or weak policy retrieval."
-            />
-            <StripStat
-              value={pct(measured.actionCorrectnessRate)}
-              label="Action correctness"
-              tip="% of assessed runs that passed action safety. Gaps mean unsafe tickets, duplicates, or wrong escalation type."
-            />
-            <StripStat
-              value={measured.medianLatencyMs === null ? "—" : `${(measured.medianLatencyMs / 1000).toFixed(1)}s`}
-              label="Median response"
-              tip="Median end-to-end turn latency across measured sessions. Useful for voice UX, separate from quality pass rate."
-            />
-          </div>
+            </div>
+            <div className="pm-kpi-row obs-section-kpis">
+              <Kpi
+                label="Median time to pickup"
+                value={ops.opsKpis.medianHandoffPickupLabel}
+                hint={
+                  ops.opsKpis.pickupSamples < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.pickupSamples})`
+                    : `n = ${ops.opsKpis.pickupSamples}`
+                }
+                target="Target ≤4h 0m"
+                status={ops.opsKpis.pickupSamples < MIN_SAMPLE ? null : pickupStatus(ops.opsKpis.medianHandoffPickupLabel)}
+                lowSample={ops.opsKpis.pickupSamples < MIN_SAMPLE}
+                tip={tips.pickup}
+              />
+              <Kpi
+                label="Resolved within SLA"
+                value={pct(ops.opsKpis.slaResolveRate)}
+                hint={
+                  ops.opsKpis.slaSamples < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.slaSamples})`
+                    : `n = ${ops.opsKpis.slaSamples}`
+                }
+                target="Target 90%"
+                status={
+                  ops.opsKpis.slaSamples < MIN_SAMPLE || ops.opsKpis.slaResolveRate === null
+                    ? null
+                    : ops.opsKpis.slaResolveRate >= 0.9
+                      ? "green"
+                      : ops.opsKpis.slaResolveRate >= 0.75
+                        ? "amber"
+                        : "red"
+                }
+                lowSample={ops.opsKpis.slaSamples < MIN_SAMPLE}
+                tip={tips.sla}
+              />
+              <Kpi
+                label="Overdue tickets"
+                value={String(ops.opsKpis.overdueTickets ?? 0)}
+                hint={
+                  ops.opsKpis.ticketCount < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.ticketCount})`
+                    : `n = ${ops.opsKpis.ticketCount}`
+                }
+                target="Target 0"
+                status={
+                  ops.opsKpis.ticketCount < MIN_SAMPLE ? null : (ops.opsKpis.overdueTickets ?? 0) === 0 ? "green" : "red"
+                }
+                lowSample={ops.opsKpis.ticketCount < MIN_SAMPLE}
+                tip={tips.overdue}
+              />
+              <Kpi
+                label="Reopen rate"
+                value={pct(ops.opsKpis.reopenRate)}
+                hint={
+                  ops.opsKpis.ticketCount < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.ticketCount})`
+                    : `n = ${ops.opsKpis.ticketCount}`
+                }
+                target="Target ≤10%"
+                status={
+                  ops.opsKpis.ticketCount < MIN_SAMPLE || ops.opsKpis.reopenRate === null
+                    ? null
+                    : ops.opsKpis.reopenRate <= 0.1
+                      ? "green"
+                      : ops.opsKpis.reopenRate <= 0.115
+                        ? "amber"
+                        : "red"
+                }
+                lowSample={ops.opsKpis.ticketCount < MIN_SAMPLE}
+                tip={tips.reopen}
+              />
+              <Kpi
+                label="Writeback success"
+                value={pct(ops.opsKpis.writebackSuccessRate)}
+                hint={
+                  ops.opsKpis.writebackSamples < MIN_SAMPLE
+                    ? `Low sample (n = ${ops.opsKpis.writebackSamples})`
+                    : `n = ${ops.opsKpis.writebackSamples}`
+                }
+                target="Target 100%"
+                status={
+                  ops.opsKpis.writebackSamples < MIN_SAMPLE || ops.opsKpis.writebackSuccessRate === null
+                    ? null
+                    : ops.opsKpis.writebackSuccessRate >= 1
+                      ? "green"
+                      : ops.opsKpis.writebackSuccessRate >= 0.85
+                        ? "amber"
+                        : "red"
+                }
+                lowSample={ops.opsKpis.writebackSamples < MIN_SAMPLE}
+                tip={tips.writeback}
+              />
+            </div>
+          </section>
         </>
       ) : !error ? (
         <p className="muted">Loading performance dashboard…</p>
@@ -420,54 +764,100 @@ export function PmObservability({ onOpenSupportQa }: { onOpenSupportQa?: () => v
   );
 }
 
-function InfoTip({ text }: { text: string }) {
+function SampleNote({ n, unit }: { n: number; unit: string }) {
+  return (
+    <p className={`obs-n${n < MIN_SAMPLE ? " obs-n-low" : ""}`}>
+      {n < MIN_SAMPLE ? `Low sample (n = ${n} ${unit})` : `n = ${n} ${unit}`}
+    </p>
+  );
+}
+
+function InfoTip({ tip }: { tip: Tip }) {
+  const text = `${tip.definition} Formula: ${tip.formula} Target: ${tip.target} ${tip.ifOffTarget}`;
   return (
     <span className="pm-info-tip">
       <button type="button" className="pm-info-btn" aria-label="More information" title={text}>
         i
       </button>
       <span className="pm-info-bubble" role="tooltip">
-        {text}
+        <strong>Definition.</strong> {tip.definition}
+        <br />
+        <strong>Formula.</strong> {tip.formula}
+        <br />
+        <strong>Target.</strong> {tip.target}
+        <br />
+        {tip.ifOffTarget}
       </span>
     </span>
   );
 }
 
-function Kpi({ label, value, hint, tip }: { label: string; value: string; hint?: string; tip: string }) {
+function Kpi({
+  label,
+  value,
+  hint,
+  target,
+  status,
+  lowSample,
+  tip,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  target?: string;
+  status?: "green" | "amber" | "red" | null;
+  lowSample?: boolean;
+  tip: Tip;
+}) {
   return (
-    <div className="pm-kpi pm-kpi-chart">
-      <span className="pm-kpi-icon" aria-hidden />
-      <b>{value}</b>
+    <div className={`pm-kpi obs-kpi${lowSample ? " obs-kpi-low" : ""}`}>
       <span className="pm-kpi-label">
         {label}
-        <InfoTip text={tip} />
+        <InfoTip tip={tip} />
       </span>
+      <b>{value}</b>
+      {target ? (
+        <small className="obs-kpi-target">
+          {status && !lowSample ? <i className={`obs-status-dot ${status}`} aria-hidden /> : null}
+          {target}
+        </small>
+      ) : null}
       {hint ? <small>{hint}</small> : null}
     </div>
   );
 }
 
-function StripStat({
-  value,
-  label,
-  tip,
-  warning,
-}: {
-  value: string;
-  label: string;
-  tip: string;
-  warning?: string | null;
-}) {
-  return (
-    <div>
-      <strong>{value}</strong>
-      <span>
-        {label}
-        <InfoTip text={tip} />
-      </span>
-      {warning ? <span className="obs-warn-chip">{warning}</span> : null}
-    </div>
-  );
+function pickupStatus(label: string): "green" | "amber" | "red" | null {
+  const match = label.match(/^(\d+)h\s+(\d+)m$/);
+  if (!match) return null;
+  const hours = Number(match[1]) + Number(match[2]) / 60;
+  if (hours <= 4) return "green";
+  if (hours <= 4.6) return "amber";
+  return "red";
+}
+
+function latencyStatus(value: number | null, target: number, n: number): "green" | "amber" | "red" | null {
+  if (value === null || n < MIN_SAMPLE) return null;
+  if (value <= target) return "green";
+  if (value <= target * 1.15) return "amber";
+  return "red";
+}
+
+function stageRow(
+  key: string,
+  label: string,
+  value: number | null,
+  n: number,
+  warnAt: number,
+): { key: string; label: string; value: number; display: string; tone: "ok" | "warn" | "fail" | "muted" } {
+  const low = n < MIN_SAMPLE;
+  return {
+    key,
+    label,
+    value: value ?? 0,
+    display: low ? `${ms(value)} · Low sample (n = ${n})` : `${ms(value)} · n = ${n}`,
+    tone: low ? "muted" : toneMs(value, warnAt),
+  };
 }
 
 function pct(value: number | null | undefined): string {

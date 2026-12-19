@@ -13,8 +13,12 @@ export const GATE_CRITERIA: CriterionId[] = [
   "case_grounding",
   "action_safety",
   "identity_privacy",
+  "disclosure_opt_out",
   "task_outcome",
 ];
+
+/** A criterion counts as a pass only when it earns at least 80% of its points. */
+export const CRITERION_PASS_SHARE = 0.8;
 
 export type ScoreInput = {
   criterion: CriterionId;
@@ -33,9 +37,25 @@ export function pointsFor(status: QaStatus, weight: number): CriterionPoints {
   return { earned: weight * FACTOR[status], weight, assessed: true };
 }
 
+export function criterionShare(status: QaStatus | undefined): number | null {
+  if (!status || status === "not_applicable" || status === "not_assessable") return null;
+  return FACTOR[status];
+}
+
+/** Null when the criterion was not assessed. Pass requires ≥80% of that criterion’s points. */
+export function criterionPasses(status: QaStatus | undefined): boolean | null {
+  const share = criterionShare(status);
+  if (share === null) return null;
+  return share >= CRITERION_PASS_SHARE;
+}
+
+export function criterionAssessed(status: QaStatus | undefined): boolean {
+  return criterionPasses(status) !== null;
+}
+
 /**
- * Overall pass requires a published score and no fail on gated criteria.
- * A high headline with a failed escalation/policy/privacy check is not a pass.
+ * Overall pass requires a published score and every assessed gated criterion
+ * at ≥80% of its points. Policy accuracy is gated: a partial or fail can never pass.
  */
 export function isOverallPass(input: {
   score: Pick<ScoreView, "label" | "headline">;
@@ -44,9 +64,23 @@ export function isOverallPass(input: {
   if (input.score.label !== "score" || input.score.headline === null) return false;
   for (const id of GATE_CRITERIA) {
     const status = input.criteria.find((item) => item.criterion === id)?.status;
-    if (status === "fail") return false;
+    if (criterionPasses(status) === false) return false;
   }
   return true;
+}
+
+export function runCanBeScored(input: {
+  score: Pick<ScoreView, "label" | "headline">;
+  turns?: number;
+}): { scored: boolean; reason: string | null } {
+  if ((input.turns ?? 1) <= 0) return { scored: false, reason: "The conversation has no turns to grade." };
+  if (input.score.label === "needs_review") {
+    return { scored: false, reason: "A citation was invalid or an unavailable fact was asserted, so the score is held for review." };
+  }
+  if (input.score.label === "incomplete" || input.score.headline === null) {
+    return { scored: false, reason: "Fewer than 80% of rubric points could be graded, so the headline is withheld." };
+  }
+  return { scored: true, reason: null };
 }
 
 function roundScore(value: number): number {

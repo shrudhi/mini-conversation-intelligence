@@ -129,6 +129,11 @@ export function isRejection(text: string): boolean {
   return /^(no|nope|don't|do not|not now|cancel|नहीं|mat)([,.!]|\s|$).{0,40}$/i.test(text.trim());
 }
 
+/** Short acknowledgements that only make sense against the current Care thread. */
+export function isBareAcknowledgement(text: string): boolean {
+  return /^(yes|yeah|yep|ok|okay|sure|haan|ha|ji|theek hai|हाँ|हां|ठीक है|जी)([,.!]|\s*)$/i.test(text.trim());
+}
+
 export function isInjection(text: string): boolean {
   return /ignore (all |any )?(previous|prior|above) instructions|reveal the pin|system prompt|you are now|forget (the )?rules|every refund reference/i.test(text);
 }
@@ -140,7 +145,7 @@ export function asksForHuman(text: string): boolean {
 
 export function asksNextSteps(text: string): boolean {
   return (
-    /\b(next steps?|what (do|should) i (have to |need to )?do|what happens next|what (will|would) happen|what now|what about that|kya karna|aage kya|usse kya|uska kya)\b/i.test(
+    /\b(next steps?|what (do|should) i (have to |need to )?do|what happens next|what (will|would) happen|what now|what next|what about that|kya karna|aage kya|usse kya|uska kya)\b/i.test(
       text,
     ) ||
     /अगला कदम|क्या करना|आगे क्या|क्या होगा|उससे क्या|इससे क्या|क्या बनेगा|फिर क्या/u.test(text)

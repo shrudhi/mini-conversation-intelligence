@@ -18,6 +18,7 @@ export type DecisionCardModel = {
     scenarioId: string | null;
     label: string;
   }>;
+  earlySignal?: boolean;
 };
 
 export function OutcomeInsightCard({
@@ -50,7 +51,7 @@ export function ProductDecisionCard({
   return (
     <li className={`pm-decision pm-decision-${priority}`}>
       <div className="pm-decision-head">
-        <span className={`pm-priority pm-priority-${priority}`}>{priority}</span>
+        <span className={`pm-priority pm-priority-${priority}`}>{item.earlySignal ? "Early signal" : priority}</span>
         <strong>{item.title}</strong>
       </div>
       {item.priorityReason ? <p className="pm-decision-priority-reason">{item.priorityReason}</p> : null}

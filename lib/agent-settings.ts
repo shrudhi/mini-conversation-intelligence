@@ -98,5 +98,5 @@ export function stylePhrasingInstructions(style: AgentStyleSettings): string {
       : style.empathyLevel === "high"
         ? "Show clear empathy when the customer is worried or frustrated, without adding new promises."
         : "Show light empathy when it fits, without adding new promises.";
-  return `${tone} ${length} ${empathy} The customer starts the chat — do not invent a greeting or custom sign-off. Never change policy outcomes, eligibility, amounts, day counts, ticket decisions, or safety refusals.`;
+  return `${tone} ${length} ${empathy} The customer starts the chat — do not invent a greeting or custom sign-off. Keep the AI disclosure and recording notice only if they already appear. Never repeat the introduction after the first reply. Never change policy outcomes, eligibility, amounts, day counts, ticket decisions, or safety refusals.`;
 }

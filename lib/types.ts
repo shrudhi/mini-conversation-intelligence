@@ -1,4 +1,6 @@
 import type { AgentStyleSettings } from "./agent-settings";
+import type { CallOutcome, TicketWriteback } from "./call-platform";
+import type { FlowModuleId } from "./conversation-flow";
 import type { CriterionId, EscalationType } from "./constants";
 
 
@@ -103,6 +105,8 @@ export type ConversationTurn = {
     model: number | null;
     tts: number | null;
     total: number | null;
+    /** Time from customer speech end to first agent audio, when streaming playback recorded it. */
+    speakStartMs?: number | null;
   };
   usage: {
     inputTokens: number | null;
@@ -129,6 +133,16 @@ export type ConversationState = {
   liveSentiment: string | null;
   liveIssueFocus: string | null;
   livePriorityBoost: number;
+  flowModule: FlowModuleId;
+  optedOut: boolean;
+  /** True after we asked whether to help with the signed-in open issue or something else. */
+  awaitingIssueConfirm: boolean;
+  interruptions: number;
+  callOutcome: CallOutcome | null;
+  droppedAtModule: FlowModuleId | null;
+  writeback: Partial<TicketWriteback> | null;
+  writebackStatus: "success" | "failed" | null;
+  writebackMissing: string[];
   turns: ConversationTurn[];
 };
 
@@ -225,15 +239,77 @@ export type CriterionResult = {
   source: "deterministic" | "ai_judge" | "human";
 };
 
+export type TicketStatus = "open" | "created_mock" | "resolved";
+
+export type CallbackAttempt = {
+  at: string;
+  actor: string;
+  outcome: "answered" | "no_answer";
+};
+
 export type MockTicket = {
   ticket_id: string;
   order_id: string;
   case_alias: string;
   type: EscalationType;
   destination: string;
-  status: "open" | "created_mock";
+  status: TicketStatus;
   idempotency_key: string;
   created_at: string;
+  customer_id?: string;
+  assigned_team?: string;
+  assigned_queue?: string;
+  handler?: string;
+  priority?: string;
+  problem_class?: string;
+  problem_label?: string;
+  intent?: string;
+  escalation?: string;
+  summary?: string;
+  follow_up_action?: string;
+  follow_up_status?:
+    | "queued"
+    | "waiting_pickup"
+    | "callback_scheduled"
+    | "in_progress"
+    | "customer_updated"
+    | "resolved"
+    | "unreachable"
+    | "reopened";
+  follow_up_at?: string | null;
+  follow_up_note?: string | null;
+  manager_name?: string;
+  manager_role?: string;
+  assignee_id?: string;
+  assignee_name?: string;
+  assignee_role?: string;
+  assignee_seniority?: "senior" | "specialist";
+  assignment_reason?: string;
+  action_log?: TicketAction[];
+  human_requested?: boolean;
+  handoff_reason?: string;
+  handoff_note?: string;
+  policy_rule?: string;
+  customer_sentiment?: string;
+  session_id?: string | null;
+  picked_up_at?: string | null;
+  first_callback_at?: string | null;
+  resolved_at?: string | null;
+  reopened_at?: string | null;
+  reopen_count?: number;
+  callback_at?: string | null;
+  callback_attempts?: CallbackAttempt[];
+  resolution_reason?: string | null;
+  escalated_to_manager?: boolean;
+  sample?: boolean;
+  sample_version?: string;
+};
+
+export type TicketAction = {
+  at: string;
+  actor: string;
+  action: string;
+  note: string;
 };
 
 export type UsageView = {

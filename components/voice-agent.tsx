@@ -49,7 +49,43 @@ type AgentTurnPayload = {
   liveSentiment?: string | null;
   liveIssueFocus?: string | null;
   livePriority?: Priority | null;
+  classification?: IssueClassification | null;
+  ticketDetail?: TicketDetail | null;
   session?: Record<string, unknown>;
+  optedOut?: boolean;
+  ended?: boolean;
+};
+
+type IssueClassification = {
+  problemLabel: string;
+  intent: string;
+  customerExperience: { summary: string; sentiment: string };
+  escalation: { label: string; level: string };
+  priority: Priority;
+  handlerLabel: string;
+  assignedTeam: string;
+  ticketNeeded: boolean;
+  followUpAction: string;
+  humanSummary: string;
+};
+
+type TicketDetail = {
+  ticket_id: string;
+  type: string;
+  assigned_team?: string;
+  destination?: string;
+  priority?: string;
+  problem_label?: string;
+  summary?: string;
+  follow_up_action?: string;
+  follow_up_status?: string;
+  follow_up_note?: string | null;
+  manager_name?: string;
+  manager_role?: string;
+  assignee_name?: string;
+  assignee_role?: string;
+  assignment_reason?: string;
+  status: string;
 };
 
 type PastConversation = {
@@ -110,6 +146,16 @@ type WorkspaceCard = {
   priority: Priority;
   amountLabel: string;
   lastSessionSavedAt?: string | null;
+  classification?: IssueClassification;
+  openTicket?: TicketDetail | null;
+  activeIncident?: {
+    ticketId: string;
+    assignedTeam: string;
+    ticketStatus: string;
+    followUpStatus: string;
+    followUpLabel: string;
+    expectedCallbackAt?: string | null;
+  } | null;
 };
 
 type CustomerOption = {
@@ -169,6 +215,9 @@ export function VoiceAgent({
   const [pending, setPending] = useState<string | null>(null);
   const [ticketType, setTicketType] = useState<string | null>(null);
   const [ticketId, setTicketId] = useState<string | null>(null);
+  const [classification, setClassification] = useState<IssueClassification | null>(null);
+  const [ticketDetail, setTicketDetail] = useState<TicketDetail | null>(null);
+  const [followUpBusy, setFollowUpBusy] = useState(false);
   const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -185,6 +234,7 @@ export function VoiceAgent({
   const feedbackLockRef = useRef(false);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const pcmContextRef = useRef<AudioContext | null>(null);
   const speechGenerationRef = useRef(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -194,6 +244,9 @@ export function VoiceAgent({
   const timerRef = useRef<number | null>(null);
   const secondsRef = useRef(0);
   const sttRef = useRef<{ latencyMs: number; durationSeconds: number | null; format: string | null; detectedLanguages: string[] } | null>(null);
+  const bargeStreamRef = useRef<MediaStream | null>(null);
+  const bargeCtxRef = useRef<AudioContext | null>(null);
+  const bargeRafRef = useRef<number | null>(null);
 
   function setPhaseSafe(next: Phase) {
     phaseRef.current = next;
@@ -266,10 +319,53 @@ export function VoiceAgent({
       resetConversation(false);
       setVerified(true);
       setOutcome(null);
+      setClassification(payload.card.classification ?? null);
+      setTicketDetail(payload.card.openTicket ?? null);
+      if (payload.card.openTicket?.ticket_id) setTicketId(payload.card.openTicket.ticket_id);
+      if (payload.card.openTicket?.type) setTicketType(payload.card.openTicket.type);
     } catch {
       setError("Sign-in did not finish.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function takeFollowUp(status: "callback_scheduled" | "in_progress" | "customer_updated") {
+    const id = ticketDetail?.ticket_id || ticketId;
+    if (!id) return;
+    setFollowUpBusy(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticketId: id, status }),
+      });
+      const payload = (await response.json()) as { error?: string; ticket?: TicketDetail };
+      if (!response.ok || !payload.ticket) {
+        setError(payload.error || "Follow-up could not be saved.");
+        return;
+      }
+      setTicketDetail(payload.ticket);
+      await refreshProfileCard();
+    } catch {
+      setError("Follow-up could not be saved.");
+    } finally {
+      setFollowUpBusy(false);
+    }
+  }
+
+  async function refreshProfileCard() {
+    if (!customerId || !orderId) return;
+    const response = await fetch("/api/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customerId, orderId }),
+    });
+    const payload = (await response.json()) as { card?: WorkspaceCard };
+    if (payload.card) {
+      setCard(payload.card);
+      setTicketDetail(payload.card.openTicket ?? null);
     }
   }
 
@@ -282,6 +378,9 @@ export function VoiceAgent({
     setPending(null);
     setTicketType(null);
     setTicketId(null);
+    setClassification(null);
+    setTicketDetail(null);
+    setFollowUpBusy(false);
     setVerified(false);
     setTurnCount(0);
     setPhaseSafe("idle");
@@ -311,12 +410,86 @@ export function VoiceAgent({
     onSignOut?.();
   }
 
+  function stopBargeInWatch() {
+    if (bargeRafRef.current) {
+      window.cancelAnimationFrame(bargeRafRef.current);
+      bargeRafRef.current = null;
+    }
+    bargeStreamRef.current?.getTracks().forEach((track) => track.stop());
+    bargeStreamRef.current = null;
+    if (bargeCtxRef.current) {
+      void bargeCtxRef.current.close().catch(() => undefined);
+      bargeCtxRef.current = null;
+    }
+  }
+
   function stopAgentSpeech() {
     speechGenerationRef.current += 1;
+    stopBargeInWatch();
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
       audio.currentTime = 0;
+    }
+    const pcm = pcmContextRef.current;
+    if (pcm) {
+      void pcm.close().catch(() => undefined);
+      pcmContextRef.current = null;
+    }
+  }
+
+  async function logInterruption() {
+    if (!sessionId) return;
+    try {
+      const response = await fetch("/api/interrupt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId, session: sessionSnapshot }),
+      });
+      const payload = (await response.json()) as { session?: Record<string, unknown> };
+      if (payload.session) setSessionSnapshot(payload.session);
+    } catch {
+      // Keep the chat going even if the interruption log fails.
+    }
+  }
+
+  async function startBargeInWatch() {
+    stopBargeInWatch();
+    if (muted || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      bargeStreamRef.current = stream;
+      const ctx = new AudioContext();
+      bargeCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      let hotMs = 0;
+      let last = performance.now();
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (const value of data) {
+          const centered = (value - 128) / 128;
+          sum += centered * centered;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        const now = performance.now();
+        hotMs = rms > 0.045 ? hotMs + (now - last) : 0;
+        last = now;
+        if (hotMs >= 280) {
+          stopAgentSpeech();
+          void logInterruption();
+          void startRecording();
+          return;
+        }
+        bargeRafRef.current = window.requestAnimationFrame(tick);
+      };
+      bargeRafRef.current = window.requestAnimationFrame(tick);
+    } catch {
+      stopBargeInWatch();
     }
   }
 
@@ -534,6 +707,7 @@ export function VoiceAgent({
           orderId: card.orderId,
           customerId: card.customerId,
           muted,
+          stream: true,
           corrected: Boolean(
             originalFromVoice
               ? false
@@ -543,30 +717,78 @@ export function VoiceAgent({
           stt: sttRef.current,
         }),
       });
-      const payload = (await readJsonResponse(response)) as AgentTurnPayload;
-      if (!response.ok || !payload.reply || !payload.sessionId) {
+      if (!response.ok || !response.body) {
+        const payload = (await readJsonResponse(response)) as AgentTurnPayload;
         setError(payload.error || "The agent did not reply.");
         if (originalFromVoice) setDraft(originalFromVoice);
         return;
       }
 
-      const speechPromise =
-        !muted && payload.turnId
-          ? playSpeech(payload.sessionId, payload.turnId, payload.session ?? sessionSnapshot)
-          : muted && payload.turnId
-            ? fetch("/api/speech", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  sessionId: payload.sessionId,
-                  turnId: payload.turnId,
-                  muted: true,
-                  session: payload.session ?? sessionSnapshot,
-                }),
-              })
-            : null;
-
-      applyAgentReply(payload, text);
+      let speechPromise: Promise<void> | null = null;
+      let payload: AgentTurnPayload | null = null;
+      let leadApplied = false;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split("\n\n");
+        buffer = chunks.pop() ?? "";
+        for (const chunk of chunks) {
+          const event = chunk.match(/^event: (.+)$/m)?.[1];
+          const dataLine = chunk.match(/^data: (.+)$/m)?.[1];
+          if (!event || !dataLine) continue;
+          const data = JSON.parse(dataLine) as AgentTurnPayload & { reply?: string };
+          if (event === "error") {
+            setError(data.error || "The agent did not reply.");
+            if (originalFromVoice) setDraft(originalFromVoice);
+            return;
+          }
+          if (event === "lead" && data.sessionId && data.turnId) {
+            applyAgentReply({ ...data, reply: data.reply || "" }, text);
+            leadApplied = true;
+            speechPromise =
+              !muted
+                ? playSpeechStream(data.sessionId, data.turnId, data.session ?? sessionSnapshot)
+                : fetch("/api/speech", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      sessionId: data.sessionId,
+                      turnId: data.turnId,
+                      muted: true,
+                      session: data.session ?? sessionSnapshot,
+                    }),
+                  }).then(() => undefined);
+          }
+          if (event === "delta" && data.reply) {
+            setMessages((current) => {
+              const next = [...current];
+              const last = next.at(-1);
+              if (last?.role === "agent") next[next.length - 1] = { ...last, text: data.reply || last.text };
+              return next;
+            });
+          }
+          if (event === "done") payload = data;
+        }
+      }
+      if (!payload?.reply || !payload.sessionId) {
+        setError(payload?.error || "The agent did not reply.");
+        if (originalFromVoice) setDraft(originalFromVoice);
+        return;
+      }
+      if (!leadApplied) applyAgentReply(payload, text);
+      else {
+        setMessages((current) => {
+          const next = [...current];
+          const last = next.at(-1);
+          if (last?.role === "agent") next[next.length - 1] = { ...last, text: payload?.reply || last.text, simulated: payload?.simulated };
+          return next;
+        });
+        if (payload.session) setSessionSnapshot(payload.session);
+      }
       if (speechPromise) await speechPromise;
     } catch {
       setError("The message was not sent.");
@@ -579,6 +801,10 @@ export function VoiceAgent({
   function applyAgentReply(payload: AgentTurnPayload, text: string) {
     setSessionId(payload.sessionId!);
     if (payload.session) setSessionSnapshot(payload.session);
+    if (payload.optedOut || payload.ended) {
+      setConversationEnded(true);
+      setError("This chat ended because you asked to stop. Start a new conversation if you still need help.");
+    }
     setMessages((current) => [
       ...current,
       { id: `c-${current.length}`, role: "customer", text },
@@ -590,6 +816,9 @@ export function VoiceAgent({
     if (payload.ticketId) setTicketId(payload.ticketId);
     if (payload.ticket?.type) setTicketType(payload.ticket.type);
     if (payload.ticket?.ticketId) setTicketId(payload.ticket.ticketId);
+    if (payload.classification) setClassification(payload.classification);
+    if (payload.ticketDetail) setTicketDetail(payload.ticketDetail);
+    if (payload.ticketDetail || payload.ticketId) void refreshProfileCard();
     if (payload.livePriority && card) {
       setCard({
         ...card,
@@ -637,6 +866,88 @@ export function VoiceAgent({
     setPhaseSafe("idle");
   }
 
+  async function playSpeechStream(
+    activeSession: string,
+    turnId: string,
+    sessionForSpeech: Record<string, unknown> | null = sessionSnapshot,
+  ) {
+    const generation = speechGenerationRef.current;
+    const response = await fetch("/api/speech", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: activeSession, turnId, session: sessionForSpeech, stream: true }),
+    });
+    if (generation !== speechGenerationRef.current) return;
+    if (!response.ok || !response.body) {
+      await playSpeech(activeSession, turnId, sessionForSpeech);
+      return;
+    }
+    const context = new AudioContext({ sampleRate: 24000 });
+    pcmContextRef.current = context;
+    if (context.state === "suspended") await context.resume();
+    const reader = response.body.getReader();
+    let nextTime = context.currentTime;
+    let leftover = new Uint8Array(0);
+    let started = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (generation !== speechGenerationRef.current) {
+          await reader.cancel();
+          return;
+        }
+        if (done) break;
+        if (!value?.length) continue;
+        const merged = new Uint8Array(leftover.length + value.length);
+        merged.set(leftover, 0);
+        merged.set(value, leftover.length);
+        const usable = merged.length - (merged.length % 2);
+        leftover = merged.slice(usable);
+        if (usable <= 0) continue;
+        const samples = new Int16Array(merged.buffer, merged.byteOffset, usable / 2);
+        const floats = new Float32Array(samples.length);
+        for (let i = 0; i < samples.length; i += 1) floats[i] = samples[i]! / 32768;
+        const buffer = context.createBuffer(1, floats.length, 24000);
+        buffer.copyToChannel(floats, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        const startAt = Math.max(nextTime, context.currentTime);
+        source.start(startAt);
+        nextTime = startAt + buffer.duration;
+        if (!started) {
+          started = true;
+          void startBargeInWatch();
+        }
+      }
+      const waitMs = Math.max(0, (nextTime - context.currentTime) * 1000);
+      await new Promise((resolve) => setTimeout(resolve, waitMs + 40));
+      stopBargeInWatch();
+      if (generation !== speechGenerationRef.current) return;
+      await fetch("/api/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: activeSession,
+          turnId,
+          playback: "played",
+          session: sessionForSpeech,
+        }),
+      });
+    } catch {
+      await fetch("/api/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: activeSession,
+          turnId,
+          playback: "error",
+          session: sessionForSpeech,
+        }),
+      });
+    }
+  }
+
   async function playSpeech(
     activeSession: string,
     turnId: string,
@@ -673,6 +984,17 @@ export function VoiceAgent({
       try {
         if (generation !== speechGenerationRef.current) return;
         await audio.play();
+        void startBargeInWatch();
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            audio.removeEventListener("ended", done);
+            audio.removeEventListener("pause", done);
+            resolve();
+          };
+          audio.addEventListener("ended", done);
+          audio.addEventListener("pause", done);
+        });
+        stopBargeInWatch();
         if (generation !== speechGenerationRef.current) {
           audio.pause();
           audio.currentTime = 0;
@@ -720,6 +1042,10 @@ export function VoiceAgent({
         pendingApproval?: string | null;
         simulated?: boolean;
         ticket?: { type?: string; ticketId?: string; created?: boolean } | null;
+        ticketId?: string | null;
+        ticketType?: string | null;
+        classification?: IssueClassification | null;
+        ticketDetail?: TicketDetail | null;
         session?: Record<string, unknown>;
       };
       if (!response.ok || !payload.reply) {
@@ -734,8 +1060,13 @@ export function VoiceAgent({
       ]);
       setTurnCount((count) => count + 1);
       setPending(payload.pendingApproval ?? null);
+      if (payload.ticketType) setTicketType(payload.ticketType);
+      if (payload.ticketId) setTicketId(payload.ticketId);
       if (payload.ticket?.type) setTicketType(payload.ticket.type);
       if (payload.ticket?.ticketId) setTicketId(payload.ticket.ticketId);
+      if (payload.classification) setClassification(payload.classification);
+      if (payload.ticketDetail) setTicketDetail(payload.ticketDetail);
+      if (payload.ticketDetail || payload.ticketId) await refreshProfileCard();
     } catch {
       setError("The escalation request did not finish.");
     } finally {
@@ -936,6 +1267,34 @@ export function VoiceAgent({
           <small>{card.customerProblem}</small>
         </div>
 
+        {card.activeIncident ? (
+          <div className="profile-incident" role="status">
+            <strong>Human ticket on this profile</strong>
+            <p className="mono">{card.activeIncident.ticketId}</p>
+            <div className="meta-grid">
+              <div>
+                <strong>Team</strong>
+                {card.activeIncident.assignedTeam}
+              </div>
+              <div>
+                <strong>Status</strong>
+                {card.activeIncident.followUpLabel}
+              </div>
+              <div>
+                <strong>Expected callback</strong>
+                {card.activeIncident.expectedCallbackAt
+                  ? new Date(card.activeIncident.expectedCallbackAt).toLocaleString("en-IN", {
+                      day: "2-digit",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "A person will call"}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div className={`priority-banner priority-${card.priority.level.toLowerCase()}`}>
           <strong>
             {card.priority.level} {card.priority.label}
@@ -1003,20 +1362,42 @@ export function VoiceAgent({
           </p>
         </div>
 
-        {ticketId || ticketType ? (
+        {classification ? (
+          <div className="ops-classification">
+            <strong>Issue classification</strong>
+            <p>{classification.problemLabel}</p>
+            <small>
+              Intent: {classification.intent} · {classification.escalation.label} · {classification.priority.level}{" "}
+              {classification.priority.label} · handled by {classification.handlerLabel}
+            </small>
+            <p className="ops-summary">{classification.customerExperience.summary}</p>
+            <p className="ops-summary">{classification.humanSummary}</p>
+            <small>
+              Assigned to {classification.assignedTeam}. Follow-up: {classification.followUpAction}
+            </small>
+          </div>
+        ) : null}
+
+        {ticketId || ticketType || ticketDetail ? (
           <div className="ops-ticket" role="status">
             <strong>Support ticket</strong>
-            <p className="mono">{ticketId || "Pending"}</p>
-            <span className="pill pill-pass">Open</span>
-            <small>
-              {ticketType === "payment_support"
-                ? "Payment support"
-                : ticketType === "logistics"
-                  ? "Pickup support"
-                  : ticketType === "human_review"
-                    ? "Human review"
-                    : "Care desk"}
-            </small>
+            <p className="mono">{ticketDetail?.ticket_id || ticketId || "Pending"}</p>
+            <span className="pill pill-pass">{ticketDetail?.status === "open" || ticketId ? "Open" : "Pending"}</span>
+            <small>Team: {ticketDetail?.assigned_team || classification?.assignedTeam || "Care desk"}</small>
+            {ticketDetail?.follow_up_status ? (
+              <small>Status: {ticketDetail.follow_up_status.replaceAll("_", " ")}</small>
+            ) : null}
+            {card.activeIncident?.expectedCallbackAt ? (
+              <small>
+                Expected callback:{" "}
+                {new Date(card.activeIncident.expectedCallbackAt).toLocaleString("en-IN", {
+                  day: "2-digit",
+                  month: "short",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </small>
+            ) : null}
           </div>
         ) : null}
 

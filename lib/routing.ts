@@ -7,6 +7,7 @@ import {
   asksOrderSpecific,
   extractOrderId,
   isApproval,
+  isBareAcknowledgement,
   isRejection,
   wantsPrivateStatus,
 } from "./language";
@@ -36,13 +37,29 @@ export type ProfileConflict = {
  */
 export function classifyMessage(
   text: string,
-  options?: { hasPendingAction?: boolean; hasTicket?: boolean; disclosedBefore?: boolean },
+  options?: {
+    hasPendingAction?: boolean;
+    hasTicket?: boolean;
+    disclosedBefore?: boolean;
+    awaitingIssueConfirm?: boolean;
+  },
 ): MessageKind {
   const trimmed = text.trim();
   if (!trimmed) return "unclear";
 
   if (options?.hasPendingAction && isApproval(trimmed)) return "approval";
   if (options?.hasPendingAction && isRejection(trimmed)) return "decline";
+
+  if (options?.awaitingIssueConfirm && (isApproval(trimmed) || confirmsOpenIssue(trimmed))) return "follow_up";
+  if (options?.awaitingIssueConfirm && (isRejection(trimmed) || wantsSomethingElse(trimmed))) return "follow_up";
+
+  // Keep the current Care thread. A bare "yes" is not a new conversation.
+  if (
+    (options?.hasTicket || options?.disclosedBefore || options?.hasPendingAction) &&
+    (isApproval(trimmed) || isBareAcknowledgement(trimmed) || isRejection(trimmed))
+  ) {
+    return "follow_up";
+  }
 
   // Keep the live offer in context — "what will that do?" is not off-topic.
   if (
@@ -63,7 +80,8 @@ export function classifyMessage(
       asksAboutProposedAction(trimmed) ||
       detectConversationIntent(trimmed).issueFocus === "ticket_status" ||
       detectConversationIntent(trimmed).wantsTicket ||
-      isContextualCaseFollowUp(trimmed))
+      isContextualCaseFollowUp(trimmed) ||
+      asksForHuman(trimmed))
   ) {
     return "follow_up";
   }
@@ -184,23 +202,45 @@ function isContextualCaseFollowUp(text: string): boolean {
   return false;
 }
 
-function isGreeting(text: string): boolean {
+export function isGreeting(text: string): boolean {
+  const trimmed = text.trim();
+  const vagueHelp = /^(help|i need help|can you help( me)?|need help)([,.!]|\s|$)/i.test(trimmed);
   return (
-    /^(hi|hello|hey|namaste|namaskar|good (morning|afternoon|evening)|hola)([,.!]|\s|$)/i.test(text.trim()) &&
-    text.trim().split(/\s+/).length <= 6 &&
-    !asksOrderSpecific(text) &&
-    !hasSupportCues(text)
+    ((/^(hi|hello|hey|namaste|namaskar|good (morning|afternoon|evening)|hola)([,.!]|\s|$)/i.test(trimmed) &&
+      trimmed.split(/\s+/).length <= 6) ||
+      /^(नमस्ते|नमस्कार)([,.!?]|\s|$)/u.test(trimmed) ||
+      vagueHelp) &&
+    !asksOrderSpecific(trimmed) &&
+    !hasSupportCues(trimmed)
+  );
+}
+
+export function wantsSomethingElse(text: string): boolean {
+  return (
+    /\b(something else|another (issue|order|problem|question)|not that|different (issue|order|problem)|other (issue|order)|kuch aur|aur kuch)\b/i.test(
+      text,
+    ) || /कुछ और|दूसरा|और कुछ/u.test(text)
+  );
+}
+
+export function confirmsOpenIssue(text: string): boolean {
+  const trimmed = text.trim();
+  if (wantsSomethingElse(trimmed) || isRejection(trimmed)) return false;
+  return (
+    /^(that( one)?|this( one)?|the (refund|return|pickup|order|issue)|help with (that|this|it)|that issue|this issue|yes please|haan wohi|wahi)([,.!]|\s|$)/i.test(
+      trimmed,
+    ) || /^(वही|हाँ वही|उसकी मदद)/u.test(trimmed)
   );
 }
 
 function isUnclearSpeech(text: string): boolean {
-  const cleaned = text.replace(/[^\p{L}\p{N}\s]/gu, " ").trim();
+  const cleaned = text.replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").trim();
   if (!cleaned) return true;
   const words = cleaned.split(/\s+/).filter(Boolean);
-  return words.length === 1 && cleaned.length <= 2;
+  return words.length === 1 && [...cleaned].length <= 2;
 }
 
-function isClearlyOffTopic(text: string): boolean {
+export function isClearlyOffTopic(text: string): boolean {
   if (hasSupportCues(text)) return false;
 
   if (

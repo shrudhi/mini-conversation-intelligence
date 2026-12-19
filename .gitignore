@@ -12,6 +12,7 @@ data/runs.json
 data/feedback.json
 data/conversation-history.json
 data/agent-settings.json
+data/customer-incidents.json
 data/*.tmp
 data/.test-tickets-*/
 data/.test-store-*/

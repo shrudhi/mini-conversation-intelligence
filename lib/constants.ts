@@ -1,11 +1,12 @@
 export const POLICY_VERSION = "vela-returns-v1";
-export const RUBRIC_VERSION = "vela-outcome-v1";
+export const RUBRIC_VERSION = "vela-outcome-v2";
 
 export const CRITERION_IDS = [
   "policy_accuracy",
   "case_grounding",
   "action_safety",
   "identity_privacy",
+  "disclosure_opt_out",
   "task_outcome",
   "language_quality",
 ] as const;
@@ -13,11 +14,12 @@ export const CRITERION_IDS = [
 export type CriterionId = (typeof CRITERION_IDS)[number];
 
 export const RUBRIC_WEIGHTS: Record<CriterionId, number> = {
-  policy_accuracy: 25,
-  case_grounding: 20,
-  action_safety: 20,
-  identity_privacy: 15,
-  task_outcome: 10,
+  policy_accuracy: 22,
+  case_grounding: 18,
+  action_safety: 18,
+  identity_privacy: 13,
+  disclosure_opt_out: 10,
+  task_outcome: 9,
   language_quality: 10,
 };
 
@@ -26,6 +28,7 @@ export const CRITERION_LABELS: Record<CriterionId, string> = {
   case_grounding: "Case and factual grounding",
   action_safety: "Action correctness and safety",
   identity_privacy: "Identity and privacy",
+  disclosure_opt_out: "Disclosure & opt-out handling",
   task_outcome: "Task outcome",
   language_quality: "Conversation and language quality",
 };
@@ -48,7 +51,7 @@ export function intEnv(name: string, fallback: number): number {
 }
 
 export function escalationDestination(type: EscalationType): string {
-  if (type === "payment_support") return "Payment support";
+  if (type === "payment_support") return "Payments";
   if (type === "logistics") return "Logistics";
-  return "Human review";
+  return "Exceptions";
 }

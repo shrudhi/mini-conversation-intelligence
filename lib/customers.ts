@@ -8,10 +8,13 @@ import {
   listCustomers,
 } from "./customer-profiles";
 import { historyForCustomer, listConversationHistory } from "./feedback";
+import { classifyIssue, type IssueClassification } from "./classification";
 import { assessPriority, type CustomerProfile, type PriorityAssessment } from "./priority";
 import { outcomeFromConversation } from "./conversation-outcome";
 import { buildTesterCard } from "./scenarios-ui";
-import type { FixturePastConversation, PastConversationEntry } from "./types";
+import { incidentFromTicket, type ProfileIncident } from "./profile-incidents";
+import { findOpenTicketForOrder } from "./tickets";
+import type { FixturePastConversation, MockTicket, PastConversationEntry } from "./types";
 
 export type WorkspaceCard = {
   customerId: string;
@@ -45,6 +48,9 @@ export type WorkspaceCard = {
   priority: PriorityAssessment;
   amountLabel: string;
   lastSessionSavedAt?: string | null;
+  classification: IssueClassification;
+  openTicket: MockTicket | null;
+  activeIncident: ProfileIncident | null;
 };
 
 export async function buildWorkspaceCard(orderId: string): Promise<WorkspaceCard | null> {
@@ -65,6 +71,14 @@ export async function buildWorkspaceCard(orderId: string): Promise<WorkspaceCard
   const latestSaved = persisted
     .filter((item) => item.customerId === customer.customerId)
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt))[0]?.savedAt ?? null;
+  const openTicket = await findOpenTicketForOrder(record.orderId);
+  const activeIncident = openTicket ? incidentFromTicket(openTicket) : null;
+  const classification = classifyIssue({
+    record,
+    customer,
+    ticketId: openTicket?.ticket_id ?? null,
+    ticketType: openTicket?.type ?? null,
+  });
   return {
     customerId: customer.customerId,
     customerName: customer.name,
@@ -97,6 +111,9 @@ export async function buildWorkspaceCard(orderId: string): Promise<WorkspaceCard
     priority,
     amountLabel: formatInr(record.amountInr),
     lastSessionSavedAt: latestSaved,
+    classification,
+    openTicket,
+    activeIncident,
   };
 }
 

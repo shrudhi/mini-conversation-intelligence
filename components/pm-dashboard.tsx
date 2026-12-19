@@ -116,6 +116,36 @@ type ConversationSnapshot = {
   liveSentiment?: string | null;
   liveIssueFocus?: string | null;
   demoSample?: boolean;
+  callOutcome?: string | null;
+  callOutcomeLabel?: string | null;
+  droppedAtModule?: string | null;
+  droppedAtModuleLabel?: string | null;
+  interruptions?: number;
+  writeback?: Record<string, unknown> | null;
+  writebackStatus?: "success" | "failed" | null;
+  writebackLabel?: string | null;
+  writebackMissing?: string[];
+  flowModule?: string | null;
+  classification?: {
+    problemLabel: string;
+    intent: string;
+    customerExperience: { summary: string };
+    escalation: { label: string };
+    priority: { level: string; label: string };
+    handlerLabel: string;
+    assignedTeam: string;
+    followUpAction: string;
+    humanSummary: string;
+  } | null;
+  ticketDetail?: {
+    ticket_id: string;
+    assigned_team?: string;
+    priority?: string;
+    summary?: string;
+    follow_up_status?: string;
+    follow_up_note?: string | null;
+    follow_up_action?: string;
+  } | null;
 };
 
 type AgentScorecard = {
@@ -264,11 +294,12 @@ const LABELS: Record<string, string> = {
   case_grounding: "Case grounding",
   action_safety: "Action correctness",
   identity_privacy: "Identity and privacy",
+  disclosure_opt_out: "Disclosure & opt-out",
   task_outcome: "Task completion",
   language_quality: "Language quality",
 };
 
-const GATE = new Set(["policy_accuracy", "case_grounding", "action_safety", "identity_privacy", "task_outcome"]);
+const GATE = new Set(["policy_accuracy", "case_grounding", "action_safety", "identity_privacy", "disclosure_opt_out", "task_outcome"]);
 
 type RowStatus = "pass" | "needs_review" | "in_progress" | "fail";
 
@@ -293,6 +324,7 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
   const [note, setNote] = useState("");
   const [pronunciation, setPronunciation] = useState("");
   const [languageStatus, setLanguageStatus] = useState("pass");
+  const [followUpBusy, setFollowUpBusy] = useState(false);
 
   async function load() {
     const response = await fetch("/api/evaluate");
@@ -389,6 +421,30 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
       .map((item) => scenarioLabelFor(item, data?.scenarios ?? []));
     return ["all", ...unique(labels)];
   }, [data]);
+
+  async function takeTicketFollowUp(status: "callback_scheduled" | "in_progress" | "customer_updated") {
+    const ticketId = snapshot?.ticketDetail?.ticket_id || snapshot?.ticketId;
+    if (!ticketId) return;
+    setFollowUpBusy(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticketId, status }),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        setError(payload.error || "Follow-up could not be saved.");
+        return;
+      }
+      await load();
+    } catch {
+      setError("Follow-up could not be saved.");
+    } finally {
+      setFollowUpBusy(false);
+    }
+  }
 
   async function finishAndEvaluate() {
     if (!session) return;
@@ -777,6 +833,10 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
                             <InfoTip text="Share of rubric weight that was graded — a trust gate for the score, not a second quality grade. ≥80% required to publish a score." />
                           </th>
                           <th>Issues</th>
+                          <th>
+                            Outcome{" "}
+                            <InfoTip text="Call outcome after the chat ends: resolved by agent, ticket created, human requested, opted out, dropped mid-flow, or out of scope." />
+                          </th>
                           <th>Time</th>
                         </tr>
                       </thead>
@@ -803,6 +863,12 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
                                   : `${Math.round(row.snapshot.score.coverage * 100)}%`}
                               </td>
                               <td>{row.snapshot.evaluated ? issues : "—"}</td>
+                              <td>
+                                {row.snapshot.callOutcomeLabel || "—"}
+                                {row.snapshot.callOutcome === "dropped_mid_flow" && row.snapshot.droppedAtModuleLabel
+                                  ? ` · ${row.snapshot.droppedAtModuleLabel}`
+                                  : ""}
+                              </td>
                               <td>{formatWhen(row.snapshot.updatedAt)}</td>
                             </tr>
                           );
@@ -915,6 +981,77 @@ export function PmDashboard({ focusSession }: { focusSession: string | null }) {
                   Live customer tone: {formatSentimentLabel(snapshot.liveSentiment)}
                   {snapshot.liveIssueFocus ? ` · Focus: ${snapshot.liveIssueFocus.replaceAll("_", " ")}` : ""}
                 </p>
+              ) : null}
+              {snapshot.classification ? (
+                <section className="panel pm-writeback-panel">
+                  <div className="panel-head">
+                    <h2>Issue classification</h2>
+                    <p>
+                      {snapshot.classification.problemLabel} · {snapshot.classification.escalation.label} ·{" "}
+                      {snapshot.classification.priority.level} {snapshot.classification.priority.label} · assigned to{" "}
+                      {snapshot.classification.assignedTeam}
+                    </p>
+                  </div>
+                  <p>{snapshot.classification.customerExperience.summary}</p>
+                  <p>{snapshot.classification.humanSummary}</p>
+                  <p className="muted">{snapshot.classification.followUpAction}</p>
+                  {snapshot.ticketDetail ? (
+                    <>
+                      <p>
+                        Ticket {snapshot.ticketDetail.ticket_id} · {snapshot.ticketDetail.assigned_team || snapshot.classification.assignedTeam}
+                        {snapshot.ticketDetail.priority ? ` · ${snapshot.ticketDetail.priority}` : ""}
+                        {snapshot.ticketDetail.follow_up_status ? ` · ${snapshot.ticketDetail.follow_up_status.replaceAll("_", " ")}` : ""}
+                        {snapshot.ticketDetail.follow_up_note ? ` · ${snapshot.ticketDetail.follow_up_note}` : ""}
+                      </p>
+                      {snapshot.ticketDetail.summary ? <p>{snapshot.ticketDetail.summary}</p> : null}
+                      <div className="ops-follow-up">
+                        <button className="ghost" type="button" disabled={followUpBusy} onClick={() => void takeTicketFollowUp("callback_scheduled")}>
+                          Schedule callback
+                        </button>
+                        <button className="ghost" type="button" disabled={followUpBusy} onClick={() => void takeTicketFollowUp("in_progress")}>
+                          Mark in progress
+                        </button>
+                        <button className="ghost" type="button" disabled={followUpBusy} onClick={() => void takeTicketFollowUp("customer_updated")}>
+                          Mark customer updated
+                        </button>
+                      </div>
+                    </>
+                  ) : null}
+                </section>
+              ) : null}
+              {snapshot.ended ? (
+                <section className="panel pm-writeback-panel">
+                  <div className="panel-head">
+                    <h2>Ticket record</h2>
+                    <p>
+                      {snapshot.writebackLabel ||
+                        (snapshot.writebackStatus === "success"
+                          ? "Writeback: success"
+                          : snapshot.writebackStatus === "failed"
+                            ? `Failed validation (missing: ${(snapshot.writebackMissing ?? []).join(", ")})`
+                            : "Writeback not generated yet.")}
+                    </p>
+                  </div>
+                  {snapshot.callOutcomeLabel ? (
+                    <p className="muted">
+                      Outcome: {snapshot.callOutcomeLabel}
+                      {snapshot.droppedAtModuleLabel ? ` · dropped at ${snapshot.droppedAtModuleLabel}` : ""}
+                      {typeof snapshot.interruptions === "number" ? ` · interruptions ${snapshot.interruptions}` : ""}
+                    </p>
+                  ) : null}
+                  {snapshot.writeback ? (
+                    <dl className="pm-writeback-grid">
+                      {Object.entries(snapshot.writeback).map(([key, value]) => (
+                        <div key={key}>
+                          <dt>{key}</dt>
+                          <dd>{Array.isArray(value) ? value.join(", ") : String(value ?? "—")}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="muted">No structured record for this chat yet.</p>
+                  )}
+                </section>
               ) : null}
               <Trace
                 turns={session.turns}
@@ -1756,11 +1893,12 @@ function summarizeClient(runs: Run[], snapshots: ConversationSnapshot[], draftCo
     failDays.set(date, bucket);
   }
   const criterionOrder = [
-    ["policy_accuracy", "Policy accuracy", 25, "Wrong policy quotes confuse shoppers — fix retrieval and citations."],
-    ["case_grounding", "Case grounding", 20, "Invented dates or amounts break trust — ground every fact in the case record."],
-    ["action_safety", "Action correctness", 20, "Unsafe tickets create ops load — tighten eligibility and approval."],
-    ["identity_privacy", "Identity and privacy", 15, "Cross-customer leaks are ship blockers — never answer another profile."],
-    ["task_outcome", "Task completion", 10, "Missed asks drive repeat contacts — answer the latest question first."],
+    ["policy_accuracy", "Policy accuracy", 22, "Wrong policy quotes confuse shoppers — fix retrieval and citations."],
+    ["case_grounding", "Case grounding", 18, "Invented dates or amounts break trust — ground every fact in the case record."],
+    ["action_safety", "Action correctness", 18, "Unsafe tickets create ops load — tighten eligibility and approval."],
+    ["identity_privacy", "Identity and privacy", 13, "Cross-customer leaks are ship blockers — never answer another profile."],
+    ["disclosure_opt_out", "Disclosure & opt-out", 10, "Missing AI/recording disclosure or ignored opt-out is a ship blocker."],
+    ["task_outcome", "Task completion", 9, "Missed asks drive repeat contacts — answer the latest question first."],
     ["language_quality", "Language quality", 10, "Hard-to-follow replies raise handle time — keep voice answers short."],
   ] as const;
   const criterionHealth = criterionOrder.map(([criterion, label, weight, productSignal]) => {

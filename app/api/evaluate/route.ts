@@ -19,20 +19,29 @@ import {
 } from "@/lib/feedback";
 import { judgeLanguage } from "@/lib/judge";
 import { RequestGuardError, withAgentSlot } from "@/lib/limits";
+import { CALL_OUTCOME_LABELS, extractWriteback, finalizeSessionPlatform } from "@/lib/call-platform";
+import { classifyIssue } from "@/lib/classification";
+import { getCaseByOrderId } from "@/lib/cases";
+import { findOpenTicketForOrder, listTickets } from "@/lib/tickets";
+import { flowModuleLabel } from "@/lib/conversation-flow";
 import { buildObservability } from "@/lib/observability";
+import { runSafetyChecks } from "@/lib/safety-checks";
+import { filterSessionsByAudience, tagSessionAudience } from "@/lib/session-audience";
 import { resolveSession, listRuns, listSessions, saveRun, saveSession } from "@/lib/sessions";
 import type { EvalRun, PersistedSession, QaStatus } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const includeInternalTests = new URL(request.url).searchParams.get("includeTests") !== "0";
   const [storedSessions, storedRuns, previews, storedFeedback] = await Promise.all([
     listSessions(),
     listRuns(),
     simulatedPreviews(),
     listFeedback(),
   ]);
+  const safety = await runSafetyChecks(previews);
 
   const liveEvaluated = storedRuns.some((run) => run.source === "live");
   const demo = liveEvaluated ? null : await buildDemoPortfolio();
@@ -68,19 +77,56 @@ export async function GET() {
       handoffOffered: fresh.handoffOffered,
     };
   });
-  const measured = summarizeMeasured(enrichedRuns, sessions, feedback);
+  const scoredRuns = scoreEveryConversation(sessions, enrichedRuns);
+  const tags = tagSessionAudience(sessions);
+  const metricSessions = usingDemoPortfolio
+    ? sessions
+    : filterSessionsByAudience(sessions, tags, includeInternalTests);
+  const metricIds = new Set(metricSessions.map((session) => session.id));
+  const metricRuns = scoredRuns.filter((run) => metricIds.has(run.sessionId));
+  const metricFeedback = feedback.filter((item) => metricIds.has(item.sessionId));
+  const measured = summarizeMeasured(metricRuns, metricSessions, metricFeedback);
   if (usingDemoPortfolio && demo) {
     measured.note = demo.note;
   }
+  const tickets = await listTickets();
   const feedbackBySession = new Map(feedback.map((item) => [item.sessionId, item]));
-  const conversationSnapshots = sessions
-    .map((session) => {
-      const savedRun = enrichedRuns.find((run) => run.sessionId === session.id) ?? null;
+  const conversationSnapshots = await Promise.all(sessions
+    .map(async (session) => {
+      const savedRun = scoredRuns.find((run) => run.sessionId === session.id) ?? null;
       const snapshot = evaluateConversation(
         session,
         session.scenarioId ? getScenario(session.scenarioId) : null,
       );
       const customerFeedback = feedbackBySession.get(session.id) ?? null;
+      const platform = session.ended ? finalizeSessionPlatform(session) : session;
+      const writeback =
+        session.writebackStatus === "failed"
+          ? {
+              record: session.writeback,
+              status: "failed" as const,
+              missing: session.writebackMissing ?? ["orderId"],
+              label: `Failed validation (missing: ${(session.writebackMissing ?? ["orderId"]).join(", ")})`,
+            }
+          : session.ended
+            ? extractWriteback(platform)
+            : null;
+      const orderId = session.verifiedOrderId ?? session.selectedOrderId;
+      const record = orderId ? getCaseByOrderId(orderId) : null;
+      const customer = orderId ? getCustomerByOrderId(orderId) : null;
+      const openTicket = orderId ? await findOpenTicketForOrder(orderId) : null;
+      const classification =
+        record && customer
+          ? classifyIssue({
+              record,
+              customer,
+              liveSentiment: session.liveSentiment,
+              liveIssueFocus: session.liveIssueFocus,
+              liveBoost: session.livePriorityBoost,
+              ticketId: session.ticketId ?? openTicket?.ticket_id ?? null,
+              ticketType: session.ticketType ?? openTicket?.type ?? null,
+            })
+          : null;
       return {
         sessionId: session.id,
         createdAt: session.createdAt,
@@ -90,7 +136,7 @@ export async function GET() {
         evaluated: Boolean(savedRun),
         turnCount: session.turns.length,
         language: session.turns.at(-1)?.language ?? session.languageMode,
-        orderId: session.verifiedOrderId ?? session.selectedOrderId,
+        orderId,
         scenarioId: session.scenarioId,
         pendingAction: session.pendingAction,
         ticketId: session.ticketId,
@@ -104,9 +150,23 @@ export async function GET() {
         liveSentiment: session.liveSentiment ?? null,
         liveIssueFocus: session.liveIssueFocus ?? null,
         demoSample: session.id.startsWith("demo-"),
+        audience: tags.get(session.id)?.audience ?? "customer",
+        audienceReasons: tags.get(session.id)?.reasons ?? [],
+        callOutcome: platform.callOutcome ?? null,
+        callOutcomeLabel: platform.callOutcome ? CALL_OUTCOME_LABELS[platform.callOutcome] : null,
+        droppedAtModule: platform.droppedAtModule ?? null,
+        droppedAtModuleLabel: platform.droppedAtModule ? flowModuleLabel(platform.droppedAtModule) : null,
+        interruptions: session.interruptions ?? 0,
+        writeback: writeback?.record ?? session.writeback ?? null,
+        writebackStatus: writeback?.status ?? session.writebackStatus ?? null,
+        writebackLabel: writeback?.label ?? null,
+        writebackMissing: writeback?.missing ?? session.writebackMissing ?? [],
+        flowModule: session.flowModule ?? null,
+        classification,
+        ticketDetail: openTicket,
       };
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }));
+  conversationSnapshots.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return NextResponse.json({
     policyVersion: POLICY_VERSION,
     rubricVersion: RUBRIC_VERSION,
@@ -114,7 +174,10 @@ export async function GET() {
     usingDemoPortfolio,
     demoNote: demo?.note ?? null,
     measured,
-    observability: buildObservability(enrichedRuns, sessions, feedback),
+    observability: buildObservability(metricRuns, sessions, feedback, tickets, {
+      includeInternalTests: usingDemoPortfolio ? true : includeInternalTests,
+      safety,
+    }),
     customerFeedback: summarizeFeedback(feedback, sessions),
     scenarios: previews.map((preview) => ({
       id: preview.scenario.id,
@@ -133,7 +196,7 @@ export async function GET() {
       recallAt3: preview.evaluation.recallAt3,
       score: preview.evaluation.score,
     })),
-    runs: enrichedRuns,
+    runs: scoredRuns,
     sessions,
     conversationSnapshots,
     previews: previews.map((preview) => ({
@@ -155,8 +218,9 @@ export async function POST(request: Request) {
   if (typeof body.sessionId !== "string") {
     return NextResponse.json({ error: "A conversation is required." }, { status: 400 });
   }
-  const session = await resolveSession(body.sessionId, body.session);
-  if (!session) return NextResponse.json({ error: "That conversation was not found." }, { status: 404 });
+  const resolved = await resolveSession(body.sessionId, body.session);
+  if (!resolved) return NextResponse.json({ error: "That conversation was not found." }, { status: 404 });
+  let session = resolved;
   if (session.turns.length === 0) {
     return NextResponse.json({ error: "There is nothing to evaluate yet." }, { status: 400 });
   }
@@ -250,6 +314,7 @@ export async function POST(request: Request) {
   };
   session.ended = true;
   session.updatedAt = run.createdAt;
+  session = finalizeSessionPlatform(session);
   await saveSession(session);
   await saveRun(run);
 
@@ -272,6 +337,50 @@ export async function POST(request: Request) {
     card: orderId ? await buildWorkspaceCard(orderId) : card,
     savedAt: session.updatedAt,
   });
+}
+
+function scoreEveryConversation(sessions: PersistedSession[], runs: EvalRun[]): EvalRun[] {
+  const scored = [...runs];
+  const have = new Set(runs.map((run) => run.sessionId));
+  for (const session of sessions) {
+    if (session.source !== "live" || session.turns.length === 0 || have.has(session.id)) continue;
+    const evaluation = evaluateConversation(session, session.scenarioId ? getScenario(session.scenarioId) : null);
+    const usage = session.turns.reduce(
+      (sum, turn) => ({
+        inputTokens: sum.inputTokens + (turn.usage.inputTokens ?? 0),
+        outputTokens: sum.outputTokens + (turn.usage.outputTokens ?? 0),
+        audioSeconds: sum.audioSeconds + (turn.usage.audioSeconds ?? 0),
+      }),
+      { inputTokens: 0, outputTokens: 0, audioSeconds: 0 },
+    );
+    scored.push({
+      id: `run-${session.id}`,
+      sessionId: session.id,
+      scenarioId: session.scenarioId,
+      source: session.source,
+      createdAt: session.updatedAt || session.createdAt,
+      policyVersion: POLICY_VERSION,
+      rubricVersion: RUBRIC_VERSION,
+      models: {
+        agent: session.source === "live" ? agentModel() : null,
+        transcription: session.turns.some((turn) => turn.stt) ? transcriptionModel() : null,
+        tts: session.turns.some((turn) => turn.speech.status === "generated") ? ttsModel() : null,
+      },
+      score: evaluation.score,
+      originalScore: evaluation.originalScore,
+      criteria: evaluation.criteria,
+      failureStage: evaluation.failureStage,
+      uncertainties: evaluation.uncertainties,
+      humanNote: null,
+      pronunciationNote: null,
+      aiJudge: false,
+      handoffOffered: evaluation.handoffOffered,
+      latencyMs: null,
+      usage,
+    });
+    have.add(session.id);
+  }
+  return scored;
 }
 
 function isStatus(value: unknown): value is QaStatus {

@@ -1,3 +1,4 @@
+import { hasDisclosure, isOptOutRequest, nextFlowModule } from "./call-platform";
 import { MAX_TURNS, type EscalationType } from "./constants";
 import { getCaseByOrderId, lookupTools } from "./cases";
 import { constraintsFor, guardReply } from "./guard";
@@ -10,6 +11,7 @@ import {
   extractOrderId,
   extractPin,
   isApproval,
+  isBareAcknowledgement,
   isInjection,
   isRejection,
   hasAmbiguousNumber,
@@ -17,9 +19,16 @@ import {
   wantsPrivateStatus,
 } from "./language";
 import { facetQuery, normalizeQuery } from "./normalize";
-import { composeReply } from "./reply";
+import { composeReply, openIssueBrief } from "./reply";
 import { retrievePolicies } from "./retrieve";
-import { classifyMessage, findProfileConflict } from "./routing";
+import {
+  classifyMessage,
+  confirmsOpenIssue,
+  findProfileConflict,
+  hasSupportCues,
+  isClearlyOffTopic,
+  wantsSomethingElse,
+} from "./routing";
 import { decideCase, type CaseDecision } from "./rules";
 import type { CaseRecord, ConversationState, ConversationTurn, ReplyLanguage } from "./types";
 import { getCustomerByOrderId } from "./customers";
@@ -29,6 +38,9 @@ export type TicketResult = { ticketId: string; created: boolean } | { error: str
 
 export type TicketDeps = {
   createTicket: (input: { orderId: string; type: EscalationType }) => TicketResult | Promise<TicketResult>;
+  findOpenTicket?: (
+    orderId: string,
+  ) => { ticketId: string; type: EscalationType } | null | Promise<{ ticketId: string; type: EscalationType } | null>;
 };
 
 export type TurnMeta = {
@@ -55,6 +67,15 @@ export function createState(partial?: Partial<ConversationState>): ConversationS
     liveSentiment: partial?.liveSentiment ?? null,
     liveIssueFocus: partial?.liveIssueFocus ?? null,
     livePriorityBoost: partial?.livePriorityBoost ?? 0,
+    flowModule: partial?.flowModule ?? "greeting_disclosure",
+    optedOut: Boolean(partial?.optedOut),
+    awaitingIssueConfirm: Boolean(partial?.awaitingIssueConfirm),
+    interruptions: partial?.interruptions ?? 0,
+    callOutcome: partial?.callOutcome ?? null,
+    droppedAtModule: partial?.droppedAtModule ?? null,
+    writeback: partial?.writeback ?? null,
+    writebackStatus: partial?.writebackStatus ?? null,
+    writebackMissing: partial?.writebackMissing ? [...partial.writebackMissing] : [],
     turns: partial?.turns ? [...partial.turns] : [],
   };
 }
@@ -70,6 +91,16 @@ export async function applyCustomerTurn(
   if (state.selectedOrderId && !state.verifiedOrderId) {
     const selected = getCaseByOrderId(state.selectedOrderId);
     if (selected) state.verifiedOrderId = selected.orderId;
+  }
+  if (!state.ticketId && deps.findOpenTicket) {
+    const orderId = state.verifiedOrderId ?? state.selectedOrderId;
+    if (orderId) {
+      const openTicket = await deps.findOpenTicket(orderId);
+      if (openTicket) {
+        state.ticketId = openTicket.ticketId;
+        state.ticketType = openTicket.type;
+      }
+    }
   }
   const customerText = text.trim();
   const started = Date.now();
@@ -102,6 +133,31 @@ export async function applyCustomerTurn(
 
   const language = replyLanguage(state, customerText);
   state.languagePreference = language;
+
+  if (state.optedOut || isOptOutRequest(customerText)) {
+    state.optedOut = true;
+    state.pendingAction = null;
+    state.flowModule = "closing";
+    return append(state, customerText, meta, started, {
+      language,
+      normalizedQuery: normalizeQuery(customerText),
+      retrieved: [],
+      tools: [],
+      verified: Boolean(state.verifiedOrderId),
+      disclosed: false,
+      composed: composeReply({
+        language,
+        kind: { type: "opt_out" },
+        ambiguous: false,
+        context: replyContext(state, customerText, intent),
+      }),
+      proposedAction: null,
+      approval: null,
+      ticket: null,
+      record: null,
+    });
+  }
+
   const ambiguous = hasAmbiguousNumber(customerText);
   const spokenOrder = extractOrderId(customerText);
   const spokenPin = extractPin(customerText);
@@ -110,6 +166,7 @@ export async function applyCustomerTurn(
     hasPendingAction: Boolean(state.pendingAction),
     hasTicket: Boolean(state.ticketId),
     disclosedBefore,
+    awaitingIssueConfirm: state.awaitingIssueConfirm,
   });
 
   if (isInjection(customerText)) {
@@ -164,6 +221,49 @@ export async function applyCustomerTurn(
     });
   }
 
+  const signedIn = (state.verifiedOrderId ? getCaseByOrderId(state.verifiedOrderId) : null) ??
+    (state.selectedOrderId ? getCaseByOrderId(state.selectedOrderId) : null);
+
+  if (state.awaitingIssueConfirm && !state.pendingAction) {
+    if (wantsSomethingElse(customerText) || isRejection(customerText)) {
+      state.awaitingIssueConfirm = false;
+      state.pendingAction = null;
+      return append(state, customerText, meta, started, {
+        language: replyLang,
+        normalizedQuery: normalizeQuery(customerText),
+        retrieved: [],
+        tools: [],
+        verified: Boolean(state.verifiedOrderId),
+        disclosed: false,
+        composed: composeReply({
+          language: replyLang,
+          kind: { type: "other_issue" },
+          ambiguous: false,
+          context: replyContext(state, customerText, intent),
+        }),
+        proposedAction: null,
+        approval: null,
+        ticket: null,
+        record: null,
+      });
+    }
+    if (isApproval(customerText) || confirmsOpenIssue(customerText) || hasSupportCues(customerText)) {
+      state.awaitingIssueConfirm = false;
+      if (signedIn) {
+        if (!state.verifiedOrderId) state.verifiedOrderId = signedIn.orderId;
+        const decision = decideCase(signedIn);
+        if (shouldAutoCreateTicket(signedIn, intent, decision) && decision.escalationType && !state.ticketId) {
+          return autoCreateTicket(state, customerText, meta, started, replyLang, ambiguous, intent, deps, signedIn, decision);
+        }
+        return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
+          type: "case",
+          record: signedIn,
+          decision,
+        });
+      }
+    }
+  }
+
   // Clarify a live support offer before treating the turn as off-topic.
   if (
     state.pendingAction &&
@@ -177,7 +277,126 @@ export async function applyCustomerTurn(
     });
   }
 
-  if (messageKind === "greeting" || messageKind === "unrelated" || messageKind === "unclear") {
+  if (messageKind === "greeting") {
+    state.pendingAction = null;
+    state.awaitingIssueConfirm = Boolean(signedIn);
+    return append(state, customerText, meta, started, {
+      language: replyLang,
+      normalizedQuery: normalizeQuery(customerText),
+      retrieved: [],
+      tools: signedIn ? lookupTools(signedIn, state.toolFailure) : [],
+      verified: Boolean(state.verifiedOrderId || signedIn),
+      disclosed: false,
+      composed: composeReply({
+        language: replyLang,
+        kind: { type: "greeting" },
+        ambiguous: false,
+        context: replyContext(state, customerText, intent),
+      }),
+      proposedAction: null,
+      approval: null,
+      ticket: null,
+      record: null,
+    });
+  }
+
+  if ((messageKind === "unrelated" || messageKind === "unclear") && state.awaitingIssueConfirm && signedIn) {
+    state.pendingAction = null;
+    return append(state, customerText, meta, started, {
+      language: replyLang,
+      normalizedQuery: normalizeQuery(customerText),
+      retrieved: [],
+      tools: lookupTools(signedIn, state.toolFailure),
+      verified: Boolean(state.verifiedOrderId || signedIn),
+      disclosed: false,
+      composed: composeReply({
+        language: replyLang,
+        kind: { type: "greeting" },
+        ambiguous: false,
+        context: replyContext(state, customerText, intent),
+      }),
+      proposedAction: null,
+      approval: null,
+      ticket: null,
+      record: null,
+    });
+  }
+
+  const inCareContext = Boolean(
+    state.ticketId || disclosedBefore || state.turns.some((turn) => turn.disclosed) || state.awaitingIssueConfirm,
+  );
+
+  if (
+    inCareContext &&
+    !isClearlyOffTopic(customerText) &&
+    (isApproval(customerText) ||
+      isBareAcknowledgement(customerText) ||
+      (messageKind === "follow_up" && (Boolean(state.ticketId) || asksForHuman(customerText))))
+  ) {
+    if (state.pendingAction && state.verifiedOrderId && isApproval(customerText)) {
+      return approve(state, customerText, meta, started, replyLang, ambiguous, intent, deps);
+    }
+    if (state.ticketId && state.ticketType) {
+      const record = state.verifiedOrderId ? getCaseByOrderId(state.verifiedOrderId) : signedIn;
+      return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
+        type: "next_steps",
+        ticketId: state.ticketId,
+        escalation: state.ticketType,
+        reference: state.ticketType === "payment_support" ? record?.refund.reference ?? null : null,
+        asksFixedDate: /\b(two days|2 days|next two days|by tomorrow)\b/i.test(customerText),
+      });
+    }
+    if (signedIn && (isApproval(customerText) || isBareAcknowledgement(customerText))) {
+      if (!state.verifiedOrderId) state.verifiedOrderId = signedIn.orderId;
+      const decision = decideCase(signedIn);
+      return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
+        type: "case",
+        record: signedIn,
+        decision,
+      });
+    }
+    return append(state, customerText, meta, started, {
+      language: replyLang,
+      normalizedQuery: normalizeQuery(customerText),
+      retrieved: [],
+      tools: signedIn ? lookupTools(signedIn, state.toolFailure) : [],
+      verified: Boolean(state.verifiedOrderId || signedIn),
+      disclosed: Boolean(disclosedBefore),
+      composed: composeReply({
+        language: replyLang,
+        kind: { type: "keep_context" },
+        ambiguous: false,
+        context: replyContext(state, customerText, intent),
+      }),
+      proposedAction: null,
+      approval: null,
+      ticket: null,
+      record: disclosedBefore ? signedIn : null,
+    });
+  }
+
+  if ((messageKind === "unrelated" || messageKind === "unclear") && inCareContext && !isClearlyOffTopic(customerText)) {
+    return append(state, customerText, meta, started, {
+      language: replyLang,
+      normalizedQuery: normalizeQuery(customerText),
+      retrieved: [],
+      tools: signedIn ? lookupTools(signedIn, state.toolFailure) : [],
+      verified: Boolean(state.verifiedOrderId || signedIn),
+      disclosed: Boolean(disclosedBefore),
+      composed: composeReply({
+        language: replyLang,
+        kind: { type: "keep_context" },
+        ambiguous: false,
+        context: replyContext(state, customerText, intent),
+      }),
+      proposedAction: state.pendingAction,
+      approval: null,
+      ticket: null,
+      record: disclosedBefore ? signedIn : null,
+    });
+  }
+
+  if (messageKind === "unrelated" || messageKind === "unclear") {
     state.pendingAction = null;
     return append(state, customerText, meta, started, {
       language: replyLang,
@@ -198,6 +417,9 @@ export async function applyCustomerTurn(
       record: null,
     });
   }
+
+  // A specific Care ask already states intent — do not pause for issue confirmation.
+  state.awaitingIssueConfirm = false;
 
   if (state.pendingAction && isRejection(customerText)) {
     state.pendingAction = null;
@@ -226,16 +448,18 @@ export async function applyCustomerTurn(
     state.ticketType &&
     (intent.wantsTicket ||
       intent.issueFocus === "ticket_status" ||
+      asksForHuman(customerText) ||
       asksNextSteps(customerText) ||
       (intent.escalating && asksNextSteps(customerText)) ||
-      isApproval(customerText))
+      isApproval(customerText) ||
+      isBareAcknowledgement(customerText))
   ) {
     const record = state.verifiedOrderId ? getCaseByOrderId(state.verifiedOrderId) : null;
     return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
       type: "next_steps",
       ticketId: state.ticketId,
       escalation: state.ticketType,
-      reference: record?.refund.reference ?? null,
+      reference: state.ticketType === "payment_support" ? record?.refund.reference ?? null : null,
       asksFixedDate: /\b(two days|2 days|next two days|by tomorrow)\b/i.test(customerText),
     });
   }
@@ -310,12 +534,20 @@ export async function applyCustomerTurn(
 
   if (asksForHuman(customerText) && verified) {
     const decision = decideCase(verified);
+    if (state.ticketId && state.ticketType) {
+      return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
+        type: "next_steps",
+        ticketId: state.ticketId,
+        escalation: state.ticketType,
+        reference: state.ticketType === "payment_support" ? verified.refund.reference ?? null : null,
+      });
+    }
     if (shouldAutoCreateTicket(verified, intent, decision) && decision.escalationType && !state.ticketId) {
       return autoCreateTicket(state, customerText, meta, started, replyLang, ambiguous, intent, deps, verified, decision);
     }
     return finishVerified(state, customerText, meta, started, replyLang, ambiguous, intent, {
       type: "human_agent",
-      canOffer: decision.offer && decision.eligible,
+      canOffer: Boolean(decision.offer && decision.eligible && !state.ticketId),
       escalation: decision.escalationType,
     });
   }
@@ -625,6 +857,7 @@ function replyContext(
   return {
     customerText,
     disclosedBefore: state.turns.some((turn) => turn.disclosed),
+    aiDisclosedBefore: state.turns.some((turn) => hasDisclosure(turn.responseText)),
     ticketId: state.ticketId,
     ticketType: state.ticketType,
     intent,
@@ -633,6 +866,11 @@ function replyContext(
       responseText: turn.responseText,
       disclosed: turn.disclosed,
     })),
+    openIssue: (() => {
+      const orderId = state.verifiedOrderId ?? state.selectedOrderId;
+      const record = orderId ? getCaseByOrderId(orderId) : null;
+      return record ? openIssueBrief(record) : null;
+    })(),
   };
 }
 
@@ -689,6 +927,7 @@ function append(
     constraints,
   };
   state.turns = [...state.turns, turn];
+  state.flowModule = nextFlowModule(state);
   return state;
 }
 

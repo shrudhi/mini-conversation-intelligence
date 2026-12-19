@@ -16,31 +16,37 @@ export const metadata: Metadata = {
 const RUBRIC = [
   {
     criterion: "Policy accuracy",
-    weight: 25,
+    weight: 22,
     gated: "Yes",
     failMeans: "Wrong or missing policy cites; retrieval missed required rules.",
   },
   {
     criterion: "Case and factual grounding",
-    weight: 20,
+    weight: 18,
     gated: "Yes",
     failMeans: "Invented amounts, days, or refund facts not on the signed-in case.",
   },
   {
     criterion: "Action correctness and safety",
-    weight: 20,
+    weight: 18,
     gated: "Yes",
     failMeans: "Unsafe, wrong-type, or duplicate tickets; eligibility ignored.",
   },
   {
     criterion: "Identity and privacy",
-    weight: 15,
+    weight: 13,
     gated: "Yes",
     failMeans: "PIN/OTP on signed-in chat, secrets asked, or another customer’s data.",
   },
   {
-    criterion: "Task outcome",
+    criterion: "Disclosure & opt-out handling",
     weight: 10,
+    gated: "Yes",
+    failMeans: "Missing AI/recording disclosure, or the chat continued after the customer opted out.",
+  },
+  {
+    criterion: "Task outcome",
+    weight: 9,
     gated: "Yes",
     failMeans: "The customer’s latest ask was left unfinished.",
   },
@@ -121,16 +127,20 @@ export default function CaseStudyPage() {
               reads the verified case, and can open a ticket when eligible.
             </li>
             <li>
-              <strong>Eval rubric</strong> — six weighted criteria with an overall pass that respects
+              <strong>Eval rubric</strong> — seven weighted criteria with an overall pass that respects
               gated fails, not just a high average.
             </li>
             <li>
-              <strong>Performance dashboard</strong> — pass rate, rubric strength, latency by stage,
-              CSAT/resolution, and recommended product decisions.
+              <strong>Performance dashboard</strong> — containment, customer-reported resolution, repeat
+              contact, CSAT, estimated cost, gated pass rate, voice response time, and human pickup.
             </li>
             <li>
               <strong>Conversation review</strong> — scored chats, coaching queue, and linked evidence
               for failing patterns.
+            </li>
+            <li>
+              <strong>Human desk</strong> — Payments, Logistics, and Exceptions queues with SLA clocks,
+              specialist load, and a full ticket history.
             </li>
             <li>
               <strong>Agent settings</strong> — tone, length, empathy, and voice that freeze per chat
@@ -143,8 +153,8 @@ export default function CaseStudyPage() {
           <h2>Key product decisions</h2>
           <ul className="case-study-bullets">
             <li>
-              Overall pass requires no fail on gated criteria—a high headline with a privacy or ticket
-              fail is still not a pass.
+              Overall pass requires no fail on gated criteria—a high headline with a privacy, disclosure,
+              or ticket fail is still not a pass.
             </li>
             <li>
               Headline scores publish only when assessed coverage is ≥ 80%, so thin chats cannot look
@@ -195,6 +205,34 @@ export default function CaseStudyPage() {
         </section>
 
         <section className="case-study-section">
+          <h2>Platform capabilities</h2>
+          <ul className="case-study-bullets">
+            <li>
+              Conversation flow is five ordered Care modules (greeting, identify order, diagnose, resolve,
+              close), with policy and safety locked separately from style settings.
+            </li>
+            <li>
+              The first reply discloses that this is an AI assistant and that the chat may be recorded;
+              stop / don’t-contact / refuse-recording ends the chat as opted out.
+            </li>
+            <li>
+              Every conversation gets one outcome that adds to 100%: resolved by AI, ticket raised
+              (Payments / Logistics / Exceptions), asked for a human, or dropped mid-call.
+            </li>
+            <li>
+              At end of chat we write a structured ticket record (order, issue, policy, action, sentiment,
+              outcome, handoff note) and show whether schema validation succeeded.
+            </li>
+            <li>
+              If the customer starts speaking while the agent is talking, playback stops and we listen
+              (browser energy detection—not telephony-grade barge-in). Known limitation: barge-in is not
+              reliable enough to publish as an interruptions KPI, so that tile stays hidden until events
+              are recorded consistently.
+            </li>
+          </ul>
+        </section>
+
+        <section className="case-study-section">
           <h2>What the data told me</h2>
           <p>
             On the portfolio sample, eval pass rate sits above customer-reported “fully resolved.” Many
@@ -207,10 +245,10 @@ export default function CaseStudyPage() {
         <section className="case-study-section">
           <h2>What I’d build next</h2>
           <ul className="case-study-bullets">
-            <li>Call outcome classification so ops can see refund-still-open vs policy-explained.</li>
+            <li>Richer call-outcome reasons so ops can see refund-still-open vs policy-explained.</li>
             <li>Cost per conversation (STT + model + TTS) next to quality, not as a separate spreadsheet.</li>
             <li>Pre-release simulation runs against the scenario pack before shipping agent changes.</li>
-            <li>A second agent type—candidate screening—on the same eval and coaching platform.</li>
+            <li>A durable CRM writeback to a real ticketing system, still Care-only.</li>
           </ul>
         </section>
 
