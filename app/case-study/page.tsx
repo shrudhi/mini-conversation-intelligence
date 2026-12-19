@@ -4,11 +4,11 @@ import { SiteFooter } from "@/components/site-footer";
 export const metadata: Metadata = {
   title: "Case study · VelaWear Care | Shrudhi Satya",
   description:
-    "Product case study: bilingual voice Care agent for fashion returns and refunds, with a gated eval rubric and PM/Support dashboards.",
+    "Product case study: bilingual voice Care agent for fashion returns and refunds, with a gated eval rubric, Human desk, and a Performance dashboard.",
   openGraph: {
     title: "VelaWear Care: Voice AI agent with evals | Shrudhi Satya",
     description:
-      "How I designed a policy-grounded voice Care agent for fashion support—and measured quality with gated evals, not a single average score.",
+      "How I designed a policy-grounded voice Care agent for fashion support—and measured quality with gated evals, containment, and customer-reported resolution.",
     images: [{ url: "/velawear-hero.jpg", width: 920, height: 560, alt: "VelaWear Care" }],
   },
 };
@@ -24,7 +24,7 @@ const RUBRIC = [
     criterion: "Case and factual grounding",
     weight: 18,
     gated: "Yes",
-    failMeans: "Invented amounts, days, or refund facts not on the signed-in case.",
+    failMeans: "Invented amounts, days, or refund facts outside the signed-in case.",
   },
   {
     criterion: "Action correctness and safety",
@@ -54,7 +54,8 @@ const RUBRIC = [
     criterion: "Conversation and language quality",
     weight: 10,
     gated: "No",
-    failMeans: "Internal jargon in customer speech, or a human/AI language review failed.",
+    failMeans:
+      "Internal policy IDs in the reply, a language mismatch, an empty reply, or more than two spoken sentences unless the customer asked for detail. A reviewer can override the score.",
   },
 ] as const;
 
@@ -69,6 +70,9 @@ export default function CaseStudyPage() {
           <nav className="landing-links dark" aria-label="Primary">
             <a className="landing-link" href="/?view=support">
               Customer support
+            </a>
+            <a className="landing-link" href="/?view=desk">
+              Human desk
             </a>
             <a className="landing-link" href="/?view=pm">
               Performance dashboard
@@ -91,7 +95,8 @@ export default function CaseStudyPage() {
         <h1>VelaWear Care</h1>
         <p className="case-study-lede">
           A bilingual voice support agent for fashion returns and refunds—grounded in policy and the
-          customer’s case, with evals and coaching dashboards so quality is measurable.
+          customer’s case, with evals, a Human desk, and a Performance dashboard so quality and follow-through
+          are measurable.
         </p>
 
         <div className="case-study-author">
@@ -127,12 +132,13 @@ export default function CaseStudyPage() {
               reads the verified case, and can open a ticket when eligible.
             </li>
             <li>
-              <strong>Eval rubric</strong> — seven weighted criteria with an overall pass that respects
-              gated fails, not just a high average.
+              <strong>Eval rubric</strong> — seven weighted criteria. A criterion passes at 80% of its
+              points, and overall pass still requires every gated criterion to pass.
             </li>
             <li>
-              <strong>Performance dashboard</strong> — containment, customer-reported resolution, repeat
-              contact, CSAT, estimated cost, gated pass rate, voice response time, and human pickup.
+              <strong>Performance dashboard</strong> — weekly focus, containment, customer-reported
+              resolution, repeat contact, CSAT, estimated cost, gated pass rate, voice response time,
+              handle time, and human pickup.
             </li>
             <li>
               <strong>Conversation review</strong> — scored chats, coaching queue, and linked evidence
@@ -153,27 +159,50 @@ export default function CaseStudyPage() {
           <h2>Key product decisions</h2>
           <ul className="case-study-bullets">
             <li>
-              Overall pass requires no fail on gated criteria—a high headline with a privacy, disclosure,
-              or ticket fail is still not a pass.
+              Overall pass requires every gated criterion to earn at least 80% of its points. A high
+              headline with a privacy, disclosure, or ticket miss still fails the gate.
             </li>
             <li>
-              Headline scores publish only when assessed coverage is ≥ 80%, so thin chats cannot look
-              like strong launches.
+              Headline scores publish only when assessed coverage is at least 80%, so thin chats stay
+              unscored until the scorecard is complete.
             </li>
             <li>
-              Customer surveys stay separate from eval scores; skipped surveys are “no feedback,” not
-              unsatisfied.
+              Containment is stricter than resolved by AI. A chat counts only when it ended resolved by
+              AI and the same customer and order had no later customer contact within 7 days.
             </li>
             <li>
-              Style settings change presentation only—policy outcomes, eligibility, and safety refusals
-              stay fixed.
+              Customer metrics hide internal tests by default: a chat ended on the first turn, or a
+              repeat on the same demo profile within 60 minutes. Rates with fewer than 10 samples stay
+              marked low sample, and weekly focus uses that same floor.
             </li>
             <li>
-              Latency is broken down by STT, retrieval, model, and TTS so we fix the slow stage first.
+              Customer surveys stay separate from eval scores. Skipped surveys count as no feedback.
+              CSAT and “fully resolved” are reported separately.
             </li>
             <li>
-              Critical overdue cases can auto-create one payment-support ticket and confirm the ID;
-              non-critical escalations still need explicit approval.
+              Language quality is scored on every chat from the replies themselves. A human or AI
+              reviewer can still override that score.
+            </li>
+            <li>
+              Handle time is the gap from the first turn to the last turn, shown as mm:ss. Voice
+              response time is the wait until the agent starts speaking.
+            </li>
+            <li>
+              Style settings change presentation only. Policy outcomes, eligibility, and safety
+              refusals stay fixed.
+            </li>
+            <li>
+              Latency is broken down by STT, retrieval, model, and time to first spoken audio so we
+              fix the slow stage first.
+            </li>
+            <li>
+              Critical overdue cases can auto-create one payment-support ticket and confirm the ID.
+              Other escalations still need explicit approval.
+            </li>
+            <li>
+              Locally, chats stay in <code>data/</code>. On Vercel they persist in a private Blob
+              store, so Performance can include visitor conversations after a live scored chat is
+              saved. Until then the dashboard shows labelled sample conversations.
             </li>
           </ul>
         </section>
@@ -212,22 +241,31 @@ export default function CaseStudyPage() {
               close), with policy and safety locked separately from style settings.
             </li>
             <li>
-              The first reply discloses that this is an AI assistant and that the chat may be recorded;
-              stop / don’t-contact / refuse-recording ends the chat as opted out.
+              The first reply discloses that this is an AI assistant and that the chat may be recorded.
+              Stop, don’t-contact, or refuse-recording ends the chat as opted out.
             </li>
             <li>
-              Every conversation gets one outcome that adds to 100%: resolved by AI, ticket raised
-              (Payments / Logistics / Exceptions), asked for a human, or dropped mid-call.
+              Every conversation gets one outcome so the shares add to 100%: resolved by AI, ticket
+              raised (Payments / Logistics / Exceptions), asked for a human, or dropped mid-call.
+              Opted-out and unfinished chats sit in dropped mid-call.
+            </li>
+            <li>
+              Issue focus uses the signed-in case reason only. Conversations with no matching case
+              issue stay out of that chart, and the dashboard says how many were left out.
             </li>
             <li>
               At end of chat we write a structured ticket record (order, issue, policy, action, sentiment,
               outcome, handoff note) and show whether schema validation succeeded.
             </li>
             <li>
+              Human desk SLAs run in IST business hours, Monday to Saturday, 9am to 7pm: 4 hours for a
+              human-request callback, 24 hours to resolve Payments and Exceptions, and 48 hours for
+              Logistics.
+            </li>
+            <li>
               If the customer starts speaking while the agent is talking, playback stops and we listen
-              (browser energy detection—not telephony-grade barge-in). Known limitation: barge-in is not
-              reliable enough to publish as an interruptions KPI, so that tile stays hidden until events
-              are recorded consistently.
+              (browser energy detection). Barge-in events are still too uneven to publish as an
+              interruptions KPI, so that tile stays hidden until the events are recorded consistently.
             </li>
           </ul>
         </section>
@@ -235,10 +273,13 @@ export default function CaseStudyPage() {
         <section className="case-study-section">
           <h2>What the data told me</h2>
           <p>
-            On the portfolio sample, eval pass rate sits above customer-reported “fully resolved.” Many
-            unresolved surveys still sit on chats that passed the rubric—the agent was policy-correct,
-            but the underlying problem (often a late refund) was not fixed yet. The next lever is
-            operational: faster refund escalation and ticket follow-through, not another prompt rewrite.
+            On the labelled sample portfolio, eval pass rate is 68% while customer-reported “fully
+            resolved” is 29%. CSAT is 82%, so customers can mark the chat as satisfactory and still say
+            the underlying problem is open. Containment is 42% against a 60% target, mostly because 21%
+            of chats drop mid-call and 21% ask for a human. Repeat contact on that sample is 0%, so the
+            containment gap is the outcome mix. Refund-not-received surveys on the sample all reported
+            unresolved. The next lever is operational: faster refund follow-through, fewer drops at
+            diagnosis, and a shorter wait before the agent starts speaking.
           </p>
         </section>
 
@@ -246,9 +287,10 @@ export default function CaseStudyPage() {
           <h2>What I’d build next</h2>
           <ul className="case-study-bullets">
             <li>Richer call-outcome reasons so ops can see refund-still-open vs policy-explained.</li>
-            <li>Cost per conversation (STT + model + TTS) next to quality, not as a separate spreadsheet.</li>
             <li>Pre-release simulation runs against the scenario pack before shipping agent changes.</li>
             <li>A durable CRM writeback to a real ticketing system, still Care-only.</li>
+            <li>Telephony-grade barge-in, so interruptions can be published as a KPI.</li>
+            <li>A live Performance refresh while the dashboard stays open after a new visitor chat.</li>
           </ul>
         </section>
 
@@ -258,7 +300,8 @@ export default function CaseStudyPage() {
             Next.js 15 (App Router) and React 19 on Vercel. OpenAI for speech-to-text (
             <code>gpt-transcribe</code>), reply phrasing (<code>gpt-5.6-luna</code>), and text-to-speech (
             <code>gpt-4o-mini-tts</code>). Deterministic policy/case rules and lexical retrieval over JSON
-            fixtures; TypeScript throughout.
+            fixtures. Local chats persist in <code>data/</code>; production chats persist in a private
+            Vercel Blob store. TypeScript throughout.
           </p>
         </section>
 

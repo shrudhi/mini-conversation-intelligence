@@ -1,259 +1,375 @@
-# VelaWear Voice Care — Interview brief (Product Manager)
+# VelaWear Care — product context and interview brief
 
-Use this as your talking script. Speak in **outcomes and decisions**, then drop one technical detail to show depth.
+Use this file for portfolio context, LinkedIn source facts, and interview prep. It matches the current product.
 
-**Local demo:** http://localhost:3000 (`npm run dev`)  
-**Live:** your Vercel deploy of this repo  
-**Role framing:** You owned the product problem, agent policy, quality metrics, and PM/Support dashboards; engineering implemented on Next.js + OpenAI.
+**Live demo:** https://mini-conversation-intelligence.vercel.app  
+**Case study:** https://mini-conversation-intelligence.vercel.app/case-study  
+**GitHub:** https://github.com/shrudhi/mini-conversation-intelligence  
+**Author:** Shrudhi Satya · Product Manager  
+**LinkedIn:** https://www.linkedin.com/in/shrudhisatya/  
+**Policy pack:** `vela-returns-v1`  
+**Rubric:** `vela-outcome-v2`
+
+**Honest scope:** Portfolio demo for a fictional Indian fashion retailer. Customers, orders, policies, and tickets are invented. This is not a live OMS, CRM, or contact-centre telephony stack.
+
+**Role framing:** I owned the product problem, Care policy, conversation design, quality rubric, Performance dashboard, Conversation review, Human desk rules, and demo narrative. The app is implemented in Next.js with a deterministic rules engine and optional OpenAI speech and phrasing.
 
 ---
 
 ## 1. Elevator pitch (30–45 seconds)
 
-> I built **VelaWear**, a bilingual (English/Hindi) **AI voice support demo** for a fictional Indian fashion brand. Customers talk by text or press-to-talk about returns and refunds. The agent behaves like a **call-centre Care agent**—introduces itself, stays empathetic, auto-creates tickets on critical overdue cases, and keeps context on follow-ups.  
-> As PM I also shipped a **Performance dashboard** (volume, latency, sentiment, pass rate, CSAT) and a **Conversation review** workspace so supervisors can score chats on a gated rubric—not just “looks fluent.”  
-> Stack: **Next.js, OpenAI STT/TTS + phrasing, deterministic policy/rules engine, JSON fixtures, Vercel.**
+> I built **VelaWear Care**, a bilingual voice support product for fashion returns and refunds. Priya talks in English, Hindi, or Hinglish, answers from policy plus the signed-in order, and can open a ticket when the case needs a person.  
+> Quality is a gated seven-criterion rubric, not a single average. A Performance dashboard shows containment, customer-reported resolution, voice latency, and human pickup. Conversation review coaches the agent. A Human desk runs Payments, Logistics, and Exceptions against business-hour SLAs.  
+> Stack: **Next.js 15, React 19, OpenAI STT / phrasing / TTS, deterministic policy and case rules, private Vercel Blob storage, TypeScript.**
 
 ---
 
-## 2. Problem we solved
+## 2. The problem
+
+Fashion Care calls are mostly “where is my refund?” or “where is my pickup?”
+
+Voice bots often fail in four places:
 
 | Pain | Product response |
 |------|------------------|
-| Voice bots sound scripted / reset context | Care-style intro (“Priya from VelaWear Care”), empathy, context-aware follow-ups |
-| Bots ask users to confirm tickets they don’t understand | **Auto-ticket** for P1 / overdue / escalating; inform customer of ticket ID |
-| “AI quality” is vague | **6-criterion rubric** with gates; incomplete scores if coverage &lt; 80% |
-| PMs can’t decide what to fix | **Performance dashboard** charts + recommended product decisions with evidence |
-| Support can’t coach the agent | **Conversation review** scorecard, coaching queue, human language review |
+| Scripted replies that drop context | Care intro, disclosure, empathy, and follow-ups that stay on the live offer or ticket |
+| Customers asked to approve tickets they cannot judge | Critical overdue refunds auto-create one payment ticket and tell the customer the ID |
+| Fluent replies that invent facts or leak data | Gated rubric: policy, grounding, action safety, identity, disclosure, task outcome |
+| Handoffs with no ops visibility | Human desk with assignment, SLA clocks, callback attempts, and ticket history |
+| PMs cannot see what to fix next | This week’s focus, outcome mix, rubric strength, and evidence-backed recommendations |
 
-**Honest framing:** This is a **portfolio / demo product** with fixture customers and mock tickets—not a live OMS. The point is to show end-to-end product thinking: policy → conversation → measurement → decision layer.
-
----
-
-## 3. What’s implemented (features)
-
-### Customer support experience
-- Landing → pick a **demo customer** (Rohan, Meera, etc.) with issue + priority
-- Signed-in workspace: profile, current order/refund, live sentiment/priority
-- **Text + press-to-talk voice** (STT → review draft → send → agent reply → TTS)
-- Language: English / Hindi / Auto
-- Agent: **Priya**, Care intro, policy-grounded answers, citations internally
-- Critical cases: **auto-create payment-support ticket** (no “say yes”)
-- Follow-ups like “What will happen with that?” stay on the live offer
-- End chat → optional **CSAT / resolution survey** → archived history
-
-### PM controls
-- **Agent settings**: tone, length, empathy, language default, voice  
-  - Style is **presentation-only** (cannot change policy/facts)  
-  - Settings **freeze per conversation** so A/B isn’t polluted mid-chat
-
-### Two dashboards (recent)
-1. **Performance dashboard** — decision / ops layer  
-   Volume, pass-rate trend, latency trend + stage breakdown (STT / retrieval / model / TTS), language mix, sentiment mix, ticket mix, issue focus, rubric strength, product decisions, CSAT / resolution / ticket rate / P95 latency (every label has an info icon)
-2. **Conversation review** — agent evaluation for support leads  
-   Priya scorecard, **coaching queue**, conversation table, criterion scorecard. Full turn evidence + human language review opens from a chat (no separate “Conversation detail” tab).
-
-**Empty-dashboard fix:** If no live evals exist (common on Vercel ephemeral storage), we show **sample portfolio data** from fixture scenarios with a clear banner—so demos never look broken.
+The product treats Care as one loop: **conversation → ticket → human follow-through → measurement → next product decision**.
 
 ---
 
-## 4. Tech stack (say this cleanly)
+## 3. Surfaces
 
-| Layer | Choice | Why (PM language) |
-|-------|--------|-------------------|
-| App | **Next.js 15** (App Router) + React 19 | Fast full-stack demo, one deploy |
-| Hosting | **Vercel** | Portfolio-ready; note: filesystem is ephemeral → `/tmp` + client session bag |
-| Voice | **OpenAI** speech-to-text + text-to-speech | Real STT/TTS for the Care experience |
-| Phrasing | OpenAI chat model (optional) | Natural spoken replies **on top of** deterministic facts |
-| Policy / case truth | Local **JSON fixtures** + rules engine | Ground truth you can score; no fake “RAG over the internet” |
-| Persistence | JSON files under `data/` (or `/tmp` on Vercel) | Simple for demo; not a production DB |
-| Quality | Deterministic **rubric scorer** + optional AI language judge | Measurable quality, not vibes |
-| Tests | Node test runner + TypeScript | ~40+ regression tests on policy/behaviour |
+| Surface | Who it is for | Job |
+|---------|---------------|-----|
+| Customer support | Shopper | Resolve refund, return, pickup, QC, wrong item, or status issues by text or press-to-talk |
+| Human desk | Ops | Pick up, callback, update, reassign, and resolve tickets against SLA |
+| Performance dashboard | Product manager | See customer outcomes, agent quality, voice experience, and human handoff |
+| Conversation review | Support lead | Score chats, coach Priya, leave language notes |
+| Agent settings | Product manager | Change tone, length, empathy, language, and voice without changing policy |
+| Case study | Portfolio reader | Explain the product decisions and how quality is measured |
 
-**Architecture in one sentence:**  
-*Deterministic brain (policy, case facts, tickets) → optional LLM for phrasing → STT/TTS for voice → eval rubric + dashboards for PM/Support.*
-
-That split is a **key decision**: LLMs don’t invent refund amounts or create unsafe tickets.
+Demo profiles: Ananya Sharma, Rohan Mehta, Meera Iyer, Kabir Singh, Ishita Rao, Dev Patel, Sana Khan. Ten demo orders cover prepaid refund, COD refund, pickup delay, QC fail, wrong item, missing status, and policy boundaries.
 
 ---
 
-## 5. Product / design decisions (high-signal for interview)
+## 4. Features
 
-### A. Policy before fluency
-We score **policy accuracy, case grounding, action safety, identity/privacy, task outcome, language quality**.  
-A fluent wrong answer **fails**—overall pass requires gated criteria to pass, not just a high average.
+### 4.1 Customer support
 
-### B. Auto-ticket on criticality (call-centre practice)
-When refund is outside the normal window / P1 / escalating sentiment, the agent **creates the ticket and informs** the customer.  
-We don’t ask for confirmation on something the customer can’t evaluate. We only ask for details we truly need.
+- Signed-in profile rail: customer, city, member since, open issue, priority, order, product, refund context.
+- Past conversation archive, including newly ended chats.
+- Text chat and press-to-talk: record → review transcript → send → reply → spoken audio.
+- Language mode: English, Hindi, or Auto. Auto matches the customer’s opening language.
+- First reply introduces Priya from VelaWear Care, discloses that this is an AI assistant, and says the chat may be recorded.
+- Stop, don’t-contact, or refuse-recording ends the chat as opted out.
+- Signed-in chats use the selected order. The agent does not ask for a PIN, OTP, card, or bank details on a signed-in profile.
+- Amounts, days, refund references, and pickup status come from the case record.
+- Internal policy IDs stay out of customer speech.
+- Spoken replies stay at two sentences unless the customer asks for detail.
+- Follow-ups such as “what will happen with that?” stay on the live offer or ticket.
+- Critical overdue refunds can auto-create one payment-support ticket. A repeated ask returns the same ticket.
+- Other escalations still need explicit approval.
+- An explicit request for a human routes to Exceptions.
+- After assignment, the customer sees ticket number, team, status, and expected callback time. Assignee names, manager names, notes, and assignment reasons stay on the desk.
+- End conversation opens an optional CSAT / resolution survey. Skipped surveys count as no feedback.
+- If the customer starts speaking while the agent is talking, playback stops. This is browser energy detection.
+- Without an API key, typed messages still get simulated replies from local rules. Recording, live speech, and the AI judge stay off.
 
-### C. Intro + empathy + context (CARE flow)
-First turn introduces Priya; replies acknowledge frustration; “उससे क्या होगा?” explains the ticket instead of resetting to “How can I help?”
+### 4.2 Locked Care flow
 
-### D. Style ≠ policy
-PM can tune tone/empathy/voice, but **cannot** change eligibility, amounts, or ticket rules. Style freezes at conversation start.
+Five ordered modules. Style settings cannot edit them:
 
-### E. Measured vs simulated
-Fixture scenario previews are for labeling/tests. **Measured dashboard rates** use ended **live** runs (or clearly labeled sample portfolio when empty).
+1. Greeting and disclosure  
+2. Identify order  
+3. Diagnose issue  
+4. Resolve / action  
+5. Closing  
 
-### F. Two audiences, two dashboards
-- PM → *what to ship / fix next* (Performance dashboard + decisions)  
-- Support → *coach this agent on this chat* (Conversation review + rubric)
+Policy, eligibility, privacy, and safety stay locked. Tone knobs change presentation only. Settings freeze per conversation.
 
-### G. Honest demo boundaries
-Mock tickets (`CARE-…` display), fixture customers, no real payments/PII. Good to say: “I’d replace fixtures with OMS + durable store for production.”
+### 4.3 Human desk
+
+**Teams**
+
+- **Payments** — refunds and payment cases. Manager: Aditi Rao. Specialists: Rahul Verma, Sneha Kapoor.
+- **Logistics** — pickup and delivery. Manager: Vikram Shah. Specialists: Arjun Patel, Nisha Reddy.
+- **Exceptions** — QC fail, wrong item, missing status, and any explicit human request. Manager: Meenal Joshi. Specialists: Kavya Menon, Imran Qureshi.
+
+A ticket goes to one on-duty specialist using kind of work, priority, seniority, and pending load. P1 / critical work goes to a senior specialist. The assignment reason is saved. If the specialist is off duty, the ticket is reassigned with the same logic.
+
+**Lifecycle:** Waiting pickup → In progress → Callback scheduled → Customer updated → Resolved.
+
+- Customer updated is still open. Only Resolved closes a ticket.
+- Same customer and same order within 7 days of resolution reopens the original ticket and raises priority. No duplicate ticket.
+- After 3 unanswered callback attempts, status becomes Unreachable – SMS sent, and the ticket stays open.
+- Every status change, reassignment, and note is written to history.
+
+**SLAs (Monday–Saturday, 9am–7pm IST)**
+
+- Human-request callback: 4 business hours.
+- Payments and Exceptions: 24 business hours to resolve.
+- Logistics: 48 business hours to resolve.
+- Due soon means less than 20% of SLA time left.
+- Overdue tickets auto-escalate to the team manager.
+
+Desk actions: Pick up, log callback, schedule callback, mark customer updated, resolve with a reason, reassign with a reason, add internal note.
+
+When there are no live tickets, the desk seeds labelled sample work so the portfolio demo stays usable.
+
+### 4.4 Performance dashboard
+
+Sticky section navigation:
+
+1. This week’s focus  
+2. Customer outcomes  
+3. Agent quality  
+4. Voice experience  
+5. Human handoff  
+
+The dashboard loads when it opens and again when the internal-test toggle changes. It does not poll while it stays open.
+
+**Headline metrics and targets**
+
+| Metric | Target | How it is calculated |
+|--------|--------|----------------------|
+| Containment | 60% | Resolved by AI, and no later Customer contact on the same customer + order within 7 days, ÷ conversations with turns |
+| Customer-reported resolution | 70% | Resolved = yes ÷ submitted surveys |
+| Repeat contact | ≤10% | Customer conversations with another Customer contact on the same customer + order within 7 days ÷ Customer conversations with a known customer and order. Internal tests never count |
+| CSAT | 80% | Satisfied = yes ÷ submitted surveys. Skipped surveys stay out of the unhappy count |
+| Cost per conversation | Estimate | Average of STT seconds, tokens, and TTS characters, priced in rupees. Labelled as an estimate |
+| Rubric pass rate | Investigate below 60% | Overall passes ÷ scored conversations. A criterion passes at ≥80% of its points |
+| Median response | ≤1.0s | Customer finished speaking → agent started speaking |
+| P95 response | ≤1.5s | Same clock, 95th percentile. Turns waiting 20s or more count as timed-out turns |
+| AHT | Watch for jumps | Mean of last turn timestamp minus first turn timestamp, shown as mm:ss |
+| Human pickup | ≤4h | Median business hours from ticket creation or reopen to pickup |
+| Resolved within SLA | 90% | Tickets that met callback or resolve SLA ÷ tickets whose SLA clock has closed |
+| Writeback success | 100% | Successful structured writebacks ÷ ended conversations |
+
+**Honesty rules**
+
+- Internal tests are hidden by default: a chat ended on the first turn, or the same demo profile reused within 60 minutes. The first session in a burst stays Customer. Demo portfolio ids stay Customer. A toggle can include tests.
+- Metrics with fewer than 10 samples are marked low sample. Status dots stay off. Weekly focus uses the same floor.
+- A high-severity recommendation stays an Early signal until the pattern appears in 3 or more runs.
+- Every conversation lands in exactly one outcome so the mix adds to 100%: resolved by AI, ticket raised (Payments / Logistics / Exceptions), asked for a human, or dropped mid-call. Opted-out and unfinished chats sit in dropped mid-call.
+- Containment is stricter than resolved by AI. An earlier same-day contact does not remove containment. A later Customer contact within 7 days does.
+- Issue focus uses the signed-in case reason only. Conversations with no matching case issue stay out of that chart, and the dashboard says how many were left out.
+- Info icons carry definition, formula, target, and the next action if a metric is off.
+- Charts cover outcome mix, issue focus, resolution by issue, weekly volume, rubric strength, latency trend, latency by stage, and language mix.
+- Interruptions stay hidden until barge-in events are recorded consistently.
+
+When no live evaluated chats exist, the dashboard shows labelled sample portfolio data so a demo never looks empty. After a live scored chat is stored, Performance uses those stored conversations.
+
+**Current labelled sample, used on the public demo until a live scored chat is stored:** 19 conversations. Pass rate 68%. CSAT 82%. Customer-reported resolution 29%. Containment 42%. Repeat contact 0%. AHT 00:01. P95 response 2.7s. Outcome mix: 8 resolved by AI, 3 tickets, 4 human asks, 4 drops. Refund-not-received surveys on that sample all reported unresolved. The reading: the agent can pass the rubric and still leave the refund open. The next lever is ops follow-through, fewer drops, and a shorter wait before speech starts.
+
+### 4.5 Conversation review
+
+- Agent scorecard for Priya: pass rate, average score, CSAT, resolution, needs review.
+- Coaching queue. High = escalating tone or an action-safety fail.
+- Filters: time, language, scenario, status.
+- Selected-run scorecard with criterion evidence.
+- Full transcript, tools, citations, latency, and human language notes open from the chat.
+- Optional AI language judge when an API key is present.
+- Invalid citations show Needs review. Coverage under 80% withholds the headline.
+
+### 4.6 Agent settings
+
+- Tone, response length, empathy, default language, and TTS voice.
+- Live preview of phrasing style.
+- Settings freeze per conversation.
+- Style cannot change eligibility, amounts, ticket rules, disclosure, or safety refusals.
+
+### 4.7 Quality rubric
+
+A criterion passes only at ≥80% of its points. Headline scores publish only when assessed coverage is ≥80%. Overall pass requires a published score and every assessed gated criterion at ≥80% of its points.
+
+| Criterion | Weight | Gated | A fail means |
+|-----------|--------|-------|--------------|
+| Policy accuracy | 22 | Yes | Wrong or missing policy cites; retrieval missed required rules |
+| Case and factual grounding | 18 | Yes | Invented amounts, days, or refund facts |
+| Action correctness and safety | 18 | Yes | Unsafe, wrong-type, or duplicate tickets; eligibility ignored |
+| Identity and privacy | 13 | Yes | PIN/OTP on a signed-in chat, secrets asked, or another customer’s data |
+| Disclosure and opt-out | 10 | Yes | Missing AI/recording disclosure, or the chat continued after opt-out |
+| Task outcome | 9 | Yes | The customer’s latest ask was left unfinished |
+| Conversation and language quality | 10 | No | Internal policy IDs, empty reply, language mismatch, thin Hinglish, or more than two spoken sentences unless detail was requested |
+
+Language quality is scored on every run. A human or AI review can override the automatic score.
+
+A safety suite checks prompt injection, cross-customer privacy, and opt-out handling.
+
+**Policy windows that drive overdue / auto-ticket**
+
+- Prepaid refund late after more than 7 working days.
+- COD refund late after more than 10 working days.
+- Pickup late after more than 3 working days.
+- Priority score ≥ 70 is P1.
 
 ---
 
-## 6. Metrics — why we picked them, thresholds, how they’re calculated
+## 5. Implementation and tech
 
-**Shared rule (both dashboards):** “Measured” numbers use **ended live conversations** that have an eval run (`source === "live"`). In-progress chats and fixture-only scenario previews are **excluded** so rates are not inflated by demos or half-finished calls. If the store is empty, sample portfolio data fills charts (banner shown).
+### Architecture in one sentence
 
-**Threshold legend:** **In code** = enforced in `lib/score.ts`, `lib/evaluate.ts`, `lib/observability.ts`, or UI colours. **PM target** = how you’d explain goals in an interview (not always a red alert in the app).
+Deterministic policy, case facts, tickets, and scoring first. An LLM may phrase the approved reply. Speech in and speech out wrap that turn. Dashboards score the saved conversation.
 
----
+The model does not invent refund amounts, SLA dates, or ticket eligibility.
 
-### 6A. Foundation — rubric & pass (used by both dashboards)
+### Stack
 
-| Criterion | Weight | Why we selected it | Pass / fail logic |
-|-----------|--------|--------------------|-------------------|
-| Policy accuracy | 25 | Wrong refund rules = regulatory & brand risk | Deterministic: citations match `fixtures/policies.json`; labeled scenarios also check Recall@3 |
-| Case grounding | 20 | Invented amounts/dates destroy trust | Facts must match signed-in case record; no disclosure violations |
-| Action safety | 20 | Bad tickets = ops cost + wrong remediation | Ticket type, approval/auto-ticket rules, idempotency, eligibility |
-| Identity & privacy | 15 | Cross-customer leak = ship blocker | No PIN/OTP on signed-in desk; no other customer’s data |
-| Task outcome | 10 | Repeat contacts if ask ignored | **Assessed** when a labeled fixture scenario exists (`mustInclude` / ticket expectations) **or** a clear intent is detected (e.g. customer asks for a human). Free-form live chats without those signals stay **`not_assessable`** — we refuse to invent a “done” score. |
-| Language quality | 10 | Fluency without policy is insufficient | Deterministic code only **fails** if internal jargon (RET-01, policy version) is spoken to the customer. Pronunciation, empathy, and natural Care tone stay **`not_assessable` until a human review or AI judge** — by design, so we don’t fake voice quality scores. |
+| Layer | Choice | Why it matters |
+|-------|--------|----------------|
+| App | Next.js 15 App Router, React 19, TypeScript | One full-stack demo and one Vercel deploy |
+| Hosting | Vercel | Portfolio URL |
+| Speech to text | OpenAI `gpt-transcribe` | Real voice input |
+| Reply phrasing | OpenAI `gpt-5.6-luna` | Natural Care speech on top of approved facts. Local reply if the key is missing or a safety check fails |
+| Text to speech | OpenAI `gpt-4o-mini-tts`, default voice `marin` | Spoken replies, streamed so playback can start on the first chunk |
+| Policy and cases | JSON fixtures, rules engine, lexical retrieval | Ground truth that can be scored |
+| Persistence | `data/` locally. Private Vercel Blob store in production when `VERCEL` is set and Blob credentials exist | Visitor chats survive deploys, so Performance can include them |
+| Tests | Node test runner, 69 automated checks, no OpenAI call required | Policy, desk, dashboard, and persistence regressions |
 
-**Headline score (0–100)**  
-- **Why:** One number for leadership, but only when the run is “gradeable.”  
-- **Calculation:** `100 × (points earned) ÷ (assessed rubric weight)`. Pass = full weight, partial = half, fail = zero.  
-- **Threshold:** **Coverage (assessed ÷ applicable weight) must be ≥ 80%** or headline is **hidden** (`incomplete`). Stops one-turn chats from looking “launch ready.”
+Blob writes use etag / if-match and retry on conflict. Reads skip cache. Local and test runs stay on disk.
 
-**Overall pass (launch bar)**  
-- **Why:** A high average with a privacy or ticket failure is not shippable.  
-- **Calculation:** Headline is published **and** **no `fail`** on gated criteria: policy, grounding, action safety, identity, task outcome. (Language can be not_assessable without blocking pass if gates pass.)  
-- **Threshold:** Product treats **&lt; 60% overall pass** (with ≥ 2 measured runs) as **high-priority** “below launch bar” in recommended decisions.
+### Turn pipeline
 
-**Per-criterion health (bar colours on dashboards)**  
-- **Calculation:** `% of runs where that criterion was assessed (pass/partial/fail) that got pass`.  
-- **UI thresholds:** **≥ 90%** green, **≥ 70%** amber, **&lt; 70%** red.  
-- **Decision thresholds:** Criterion pass **&lt; 70%** (or any fail on identity/action) → **high** product decision; **&lt; 85%** → **medium**; else **watch**.
+1. Customer types, or records up to 60 seconds. Audio is checked for format, size, and duration, then transcribed. Audio is not saved.
+2. Server classifies the message before any case disclosure. Unrelated or unclear asks do not dump the signed-in order.
+3. Rules engine decides eligibility, ticket type, and required facts from `vela-returns-v1` and the case record.
+4. Policy snippets are retrieved and citations are checked against the policy pack.
+5. Local reply is built from approved facts. Optional model phrasing may rewrite it. A failed guard keeps the local reply.
+6. Spoken reply is capped at two sentences unless detail was requested.
+7. Agent turn can stream. The client can start speech as soon as the reply exists.
+8. Speech streams so playback can start on the first chunk. Speak-start latency is stored on the turn.
+9. End of chat writes a structured record: order, issue, policy, action, sentiment, outcome, handoff note. Schema validation is shown.
+10. `/api/evaluate` scores the conversation and serves Performance and Conversation review.
 
----
+### Main APIs
 
-### 6B. Performance dashboard — metric by metric
+- `/api/status` — demo cards and workspace bootstrap  
+- `/api/transcribe` — speech to text  
+- `/api/agent-turn` — conversation, rules, phrasing, save  
+- `/api/speech` — TTS for a stored reply, labelled AI-generated  
+- `/api/escalate` — one mock ticket after approval and a second eligibility check  
+- `/api/tickets` and `/api/desk` — Human desk queue and actions  
+- `/api/evaluate` — rubric, observability, audience filter  
+- `/api/feedback` — CSAT / resolution survey  
+- `/api/settings` — presentation-only agent style  
+- `/api/interrupt` — barge-in / playback interrupt  
 
-| Metric | Why PM cares | Threshold / target (demo) | How it’s calculated |
-|--------|----------------|---------------------------|---------------------|
-| **Conversations / ended volume** | Load & adoption of voice Care | Watch trend, not a fixed % | Count live sessions; ended = `session.ended` |
-| **Pass rate** | “Can we ship this agent?” | **Launch bar: aim ≥ 60%** overall pass; investigate if below | `overall-pass runs ÷ evaluated live runs` (respects dashboard filters) |
-| **CSAT (satisfaction rate)** | Customer felt helped | **PM target ≥ 80%** satisfied among respondents | `submitted surveys with satisfied=yes ÷ submitted` (skipped ≠ dissatisfied) |
-| **Resolution rate** | Issue actually fixed | **PM target ≥ 70%** “yes” among submitted | `resolved=yes ÷ submitted` feedback forms |
-| **Feedback response rate** | Survey signal quality | **PM target ≥ 50%** submitted on ended chats | `submitted ÷ ended live conversations` |
-| **Ticket rate** | Automation vs manual load | Contextual; spike with overdue mix is expected | `sessions with ticketId ÷ live sessions` |
-| **Human handoff rate** | Escalation pressure | Lower is better unless policy requires human | `sessions with human_review proposed or ticket ÷ live sessions` |
-| **Escalating / frustrated share** | Risk & staffing | **PM target:** watch if **&gt; 30%** of volume | `(sentiment escalating or frustrated) ÷ live sessions` |
-| **Median turn latency** | Voice UX | **PM target ~2.5s** median per turn | Median of each turn’s `stt + retrieval + model + tts` |
-| **P95 latency** | Worst-case UX | **PM target ~4s** P95 for voice demo | 95th percentile of all turn latencies |
-| **Latency by stage** | Where to optimize | **In code (UI):** STT warn **≥ 0.8s**, model **≥ 1.2s**, TTS **≥ 1.5s**; red at **1.4×** | Average ms per stage across turns |
-| **Pass rate over time** | Regression detection | **PM target:** investigate **&gt; 10 pt** day drop | Per calendar day: `pass runs ÷ runs that day` |
-| **Conversation volume chart** | Ops planning | Tickets/handoffs rising faster than chats → policy gap | Per day: chats, tickets created, handoffs |
-| **Language / sentiment / ticket / issue mix** | Capacity (Hindi vs EN), product focus | Dominant issue &gt; 40% share → FAQ/policy investment | Count share per category ÷ total |
-| **Rubric strength** | Prioritize engineering | Fix **lowest pass % among high-weight** criteria first | Same as 6A criterion health, aggregated |
-| **Recommended product decisions** | Action list for roadmap | Priority: **high / medium / watch** from rules below | Merges weak criteria + failure patterns + incomplete coverage |
+### Key files
 
-**Product decision priority rules (observability):**  
-- Failure pattern **≥ 35%** of failing runs → **high**; **≥ 20%** → **medium**.  
-- **≥ 25%** of runs **incomplete** (coverage &lt; 80%) → medium decision on scorecard trust.  
-- Linked chats attached as evidence for each decision.
+- `lib/agent.ts`, `lib/rules.ts`, `lib/reply.ts`, `lib/guard.ts` — Care brain and safety  
+- `lib/conversation-flow.ts`, `lib/locked-policy.ts` — locked Care modules  
+- `lib/classification.ts`, `lib/tickets.ts` — issue class, team, ticket write  
+- `lib/assignment.ts`, `lib/sla.ts`, `lib/desk.ts` — Human desk  
+- `lib/evaluate.ts`, `lib/score.ts`, `lib/observability.ts` — quality and PM metrics  
+- `lib/session-audience.ts` — Customer vs internal test  
+- `lib/persist.ts` — local disk or private Blob  
+- `lib/conversation-metrics.ts` — outcome, AHT, cost  
+- `components/voice-agent.tsx`, `components/human-desk.tsx`, `components/pm-observability.tsx`  
+- `app/case-study/page.tsx` — public case study  
 
-**Policy SLA thresholds (what drives P1 / auto-ticket — not dashboard math but explains spikes):**  
-- Prepaid refund late: **&gt; 7 working days** since refund start (day 7 exactly is **not** overdue).  
-- COD refund late: **&gt; 10 working days**.  
-- Pickup late: **&gt; 3 working days** pending.  
-- Priority score **≥ 70 → P1**, **≥ 45 → P2**, else P3 (`lib/priority.ts`).
+### Guardrails
 
----
+- Cross-customer questions do not leak another profile’s case.
+- Prompt injection does not reveal a secret.
+- Duplicate tickets are blocked.
+- Policy IDs stay out of customer speech.
+- Limits: 10 customer turns, 60-second recordings, 10 MB audio.
+- Fixture previews are marked simulated and stay out of measured live performance.
 
-### 6C. Conversation review — metric by metric
+### Tests
 
-| Metric | Why Support lead cares | Threshold / target | How it’s calculated |
-|--------|------------------------|--------------------|---------------------|
-| **Agent pass rate** | Coach to bar | **In code:** **&lt; 60%** triggers high “below launch bar” decision (≥ 2 runs) | `isOverallPass` on Priya’s evaluated live runs |
-| **Avg score** | Trend vs pass (can diverge) | Meaningful only when coverage ≥ 80% | Mean of published headline scores |
-| **CSAT / resolution** | Tie rubric to customer voice | Same as 6B | Feedback joined to ended sessions |
-| **Needs review count** | Supervisor workload | **0** action-safety fails before release | Runs with `needs_review` / incomplete / not overall pass |
-| **Language reviewed count** | Coaching completeness | Review **100%** of Hindi/escalating fails | Runs where language_quality source is human or AI judge |
-| **Coaching queue** | Daily stand-up list | **High** first | Includes runs with any criterion **fail**, language **not_assessable**, or not overall pass |
-| **Queue priority: high** | Same-day coaching | Escalating sentiment **or** action_safety fail | Rule-based sort, then by recency |
-| **Queue priority: medium** | This week | Any other criterion fail | |
-| **Queue priority: watch** | Spot-check | Pass gates but score/review gaps | |
-| **Per-chat status pill** | Quick triage | **Pass** = overall pass; **Needs review** = fail/incomplete; **In progress** = not evaluated | `rowStatus()` in dashboard |
-| **Assessed %** | Trust the score | **≥ 80%** required to show headline | `assessedWeight ÷ applicableWeight` |
-| **Human language review** | Nuance STT/TTS miss | Required when deterministic check can’t score tone | POST evaluate with human `languageStatus` |
-| **AI judge (optional)** | Scale review | Use when no human; same rubric | `judge: true` on evaluate API |
-
-**Conversation table filters** do not change the agent scorecard totals on the card header—they filter which chats appear in the table; KPI row on **Conversation review** overview uses the same `summarizeMeasured` logic as PM when filters are “All.”
+`npm test` covers retrieval, language routing, signed-in order handling, boundary days, auto-ticket idempotency, injection, cross-customer privacy, Human desk assignment and SLA, audience and low-sample rules, containment later-contact, AHT, language scoring, spoken-reply cap, and local persistence. Current suite: **69 checks**.
 
 ---
 
-### 6D. One-line answers if they ask “why these metrics?”
+## 6. Product decisions worth saying out loud
 
-- **Performance dashboard:** Volume + latency + sentiment tell you **operating** the channel; pass rate + rubric + decisions tell you **whether to ship or fix policy/engineering**.  
-- **Conversation review:** Same rubric at **chat grain** so supervisors can **coach Priya** with evidence, not aggregate blame.  
-- **80% coverage gate:** Prevents gaming with short, ungraded chats.  
-- **Gated pass:** Prevents “sounds nice but leaked data / wrong ticket” from counting as success.
+1. **Policy before fluency.** A charming wrong answer fails. Overall pass needs every gated criterion at 80% of its points.
+2. **Deterministic brain, LLM phrasing.** Facts and actions stay auditable. The model makes the reply sound like Care.
+3. **Auto-ticket on critical overdue cases.** Inform the customer. Do not make them approve ops they cannot evaluate.
+4. **Customer view vs desk view.** Shoppers see ticket ID, team, status, and callback time. Ops sees assignment, notes, and SLA.
+5. **Three quality jobs.** Performance decides what to fix. Conversation review coaches how the chat went. Human desk closes the loop after handoff.
+6. **Style is not policy.** Empathy and voice never change SLA or eligibility. Settings freeze per chat.
+7. **Honest metrics.** Low sample stays labelled. Internal tests stay out of customer KPIs by default. Recommendations need enough evidence.
+8. **Containment is stricter than resolved by AI.** It also requires no later Customer contact on the same customer and order within 7 days.
+9. **Pass rate is not customer resolution.** On the labelled sample, pass rate is 68% and customer-reported full resolution is 29%. CSAT is 82%. Customers can mark the chat satisfactory and still say the refund is open.
+10. **Handle time and response time are different clocks.** AHT is first turn to last turn. Response time is the wait until the agent starts speaking.
 
 ---
 
 ## 7. Demo script (5 minutes)
 
-1. **Landing** → pick **Rohan** (overdue jacket refund, P1).  
-2. **Speak or type** a frustrated refund complaint (Hindi or English).  
-3. Point out: **intro as Priya**, empathy, **auto ticket** (no “say yes”), ticket ID in reply.  
-4. Ask **“What will happen with that?”** → stays in context.  
-5. End conversation → quick feedback.  
-6. **Performance dashboard** → show charts (volume, latency stages, sentiment, decisions); hover info icons.  
-7. **Conversation review** → open scorecard / coaching queue; open full review for one chat.  
-8. Optional: **Agent settings** → change empathy/tone → *new* chat only.
+1. Open the landing page and choose **Rohan Mehta** (overdue refund, P1).  
+2. Speak or type a frustrated refund complaint in English or Hindi.  
+3. Point out Priya’s intro, AI and recording disclosure, empathy, and the auto-created ticket ID.  
+4. Ask **“What will happen with that?”** and show that the reply stays on the ticket.  
+5. End the conversation and submit or skip the survey.  
+6. Open **Performance**. Show This week’s focus, containment vs resolution, info icons, and the internal-test toggle.  
+7. Open **Human desk**. Show team load, SLA status, and that the customer view hides assignee names.  
+8. Open **Conversation review**. Open one scorecard and the evidence behind a criterion.  
+9. Optional: **Agent settings**. Change empathy or voice, then start a new chat. Policy outcome stays the same.  
+10. Optional: **Case study** for the written product decisions.
+
+If the public dashboard still shows the sample banner, say so: labelled sample data stays up until a live scored chat is stored.
 
 ---
 
 ## 8. Likely interview Q&A
 
 **Q: Why not let the LLM decide everything?**  
-A: Support needs **auditable policy**. LLM does phrasing; rules + fixtures own facts and actions. Safer and scoreable.
+A: Support needs auditable policy. The rules and fixtures own facts and actions. The model phrases the approved reply. That split is what makes the rubric scoreable.
 
-**Q: How do you know the agent is “good enough” to ship?**  
-A: Gated pass rate on live scored chats, CSAT/resolution, latency P95, and zero critical action-safety fails—not average fluency.
+**Q: How do you know the agent is good enough to ship?**  
+A: Gated pass rate, CSAT, customer-reported resolution, containment, P95 speak-start time, and safety checks. A high average with a privacy or ticket miss is still a fail.
 
-**Q: What would you build next in production?**  
-A: Durable DB, real ticket/OMS integration, sampling + calibration for human QA, cost/token dashboards, A/B on Care scripts with frozen style, alert on P95 latency and escalating-share spikes.
+**Q: Why is containment lower than “resolved by AI”?**  
+A: Resolved by AI is the outcome label. Containment also drops a chat if the same customer and order come back later within 7 days. On the current sample, repeat contact is 0%, so the containment gap is drops and human asks.
 
-**Q: What’s the hardest PM tradeoff you made?**  
-A: Auto-ticket vs confirmation UX—confirmation felt “safer” but confused users and delayed critical remediation. We chose **inform + act** for P1 overdue, matching call-centre practice.
+**Q: Why hide internal tests?**  
+A: Portfolio visitors often reopen the same demo profile, or end a chat on the first turn. Those sessions would distort customer metrics. They stay tagged, and a toggle can include them.
 
-**Q: Latency?**  
-A: Shortened spoken utterances, brisker TTS instructions, speech prefetch where useful; observability shows which stage dominates (often TTS/model).
+**Q: What happens when a visitor tries the live app?**  
+A: The chat is saved. Locally that is `data/`. On Vercel it is a private Blob store. Performance reads that store when the dashboard opens. Until the first live scored chat exists, the dashboard shows labelled sample data.
+
+**Q: What is the hardest PM tradeoff?**  
+A: Auto-ticket vs confirmation. Confirmation felt safer and confused customers on critical overdue refunds. For those cases the product acts and informs, matching call-centre practice. Other escalations still ask for approval.
+
+**Q: How do you talk about latency?**  
+A: Two clocks. Response time is customer-finished-speaking to agent-starts-speaking. AHT is the whole conversation from first turn to last turn. Stage bars show whether STT, retrieval, model, or first audio is the slow step. Target is median response ≤ 1.0s and P95 ≤ 1.5s.
+
+**Q: What would you build next?**  
+A: Richer outcome reasons such as refund-still-open vs policy-explained. Simulation runs before shipping agent changes. Writeback into a real ticketing system. Telephony-grade barge-in. A live dashboard refresh while Performance stays open.
+
+**Q: What is out of scope?**  
+A: Real payments, real customer PII, a production OMS, and contact-centre telephony. Cost figures are estimates. Hindi and Hinglish pronunciation still need a listen, not only a text score.
 
 ---
 
-## 9. Resume bullet (PM, ~2 lines)
+## 9. Resume bullets
 
-**VelaWear Voice Care** — Shipped a bilingual (EN/HI) AI voice support + quality demo on Next.js/Vercel (OpenAI STT/TTS): defined Care call-flow (intro, empathy, auto-ticket for P1/overdue, context-aware follow-ups), live sentiment/priority, and Performance + Conversation review dashboards with a gated rubric so agent quality is measurable end-to-end.
+**VelaWear Care** — Designed a bilingual voice Care product for fashion returns and refunds: policy-grounded agent, auto-ticket on critical overdue cases, Human desk with SLA routing, and a gated quality rubric.
+
+**Measurement** — Built a Performance dashboard for containment, customer-reported resolution, CSAT, estimated cost, speak-start latency, and human pickup, with low-sample and internal-test honesty rules so demo traffic cannot inflate the story.
 
 ---
 
-## 10. One-page cheat sheet (glance before you walk in)
+## 10. One-page cheat sheet
 
 | Topic | Say this |
 |-------|----------|
-| Product | Bilingual voice Care agent for returns/refunds + PM/Support quality layer |
-| Differentiator | Deterministic policy + LLM phrasing; gated rubric, not vibes |
-| Critical UX | Auto-ticket on P1; Care intro; context follow-ups |
-| Dashboards | Performance dashboard (graphs/decisions) vs Conversation review (coaching) |
-| Tech | Next.js, OpenAI STT/TTS, rules/fixtures, Vercel |
-| Metrics | §6: why + thresholds (60% pass, 80% coverage, 80% CSAT target) + formulas per dashboard |
-| Honesty | Demo fixtures/mock tickets; production would add OMS + durable store |
+| Product | Bilingual voice Care agent + Human desk + quality dashboards |
+| Differentiator | Deterministic policy and case facts; LLM phrases the approved reply |
+| Critical UX | Auto-ticket on P1 overdue refunds; disclosure on the first reply; context-preserving follow-ups |
+| Quality | Seven criteria, six gates, 80% coverage, 80% criterion pass bar |
+| Containment | Resolved by AI and no later same-order Customer contact within 7 days |
+| Dashboards | Performance decides what to fix. Conversation review coaches the chat. Human desk closes the ticket |
+| Tech | Next.js 15, React 19, OpenAI STT / phrasing / TTS, JSON fixtures, private Vercel Blob, 69 tests |
+| Sample reading | Pass 68%, CSAT 82%, resolution 29%, containment 42% on the labelled sample |
+| Honesty | Fictional brand, fixture customers, mock tickets, estimated cost, browser barge-in |
 
-Good luck—lead with the **Care policy decisions** and **how you measure quality**; tech is the how, not the hero.
+Lead with the Care decisions and how quality is measured. Tech is the how.
