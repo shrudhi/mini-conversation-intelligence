@@ -51,6 +51,8 @@ Conversation detail is the post-call review: original transcript, corrections, s
 
 `app/api/evaluate` scores a finished conversation and serves the dashboard. The AI judge runs only when requested.
 
+Locally, conversations, scores, tickets, and feedback stay in `data/`. On Vercel, the same files are stored in a private Blob store so Performance can read chats from every server. Until that store is connected, the live dashboard can still fall back to sample conversations.
+
 ## Limits
 
 - 10 customer turns, 60-second recordings, 10 MB audio

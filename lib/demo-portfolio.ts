@@ -34,14 +34,18 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
     const sessionId = `demo-${scenario.id.toLowerCase()}`;
     const orderId = `VW-${1001 + index}`;
 
+    let turnClock = Date.parse(createdAt);
     const turns = state.turns.map((turn, turnIndex) => {
       const stt = 420 + turnIndex * 40 + (index % 3) * 55;
       const retrieval = turn.retrievalMs || 80 + turnIndex * 10;
       const model = 680 + turnIndex * 90 + (index % 4) * 70;
       const tts = 900 + turnIndex * 120 + (index % 5) * 80;
       const total = stt + retrieval + model + tts;
+      const at = new Date(turnClock).toISOString();
+      turnClock += total;
       return {
         ...turn,
+        at,
         latency: {
           stt,
           retrieval,
@@ -63,13 +67,14 @@ export async function buildDemoPortfolio(): Promise<DemoPortfolio> {
         },
       };
     });
+    const updatedAt = new Date(turnClock).toISOString();
 
     const session: PersistedSession = {
       ...state,
       turns,
       id: sessionId,
       createdAt,
-      updatedAt: createdAt,
+      updatedAt,
       ended: true,
       source: "live",
       selectedOrderId: orderId,

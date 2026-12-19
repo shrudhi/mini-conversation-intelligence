@@ -26,3 +26,5 @@ data/.test-store-*/
 *.mpeg
 *.mpga
 .DS_Store
+.vercel
+.env*

@@ -75,8 +75,9 @@ export function classifyDashboardOutcome(session: PersistedSession): DashboardOu
 }
 
 export function conversationDurationMs(session: PersistedSession): number | null {
-  const start = Date.parse(session.createdAt);
+  const firstTurn = session.turns[0]?.at;
   const lastTurn = session.turns.at(-1)?.at;
+  const start = Date.parse(firstTurn || session.createdAt);
   const end = Date.parse(lastTurn || session.updatedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
   return end - start;

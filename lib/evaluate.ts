@@ -6,7 +6,7 @@ import { classifyCallOutcome, hasDisclosure, isOptOutRequest } from "./call-plat
 import { asksForHuman, extractPin } from "./language";
 import { extractPolicyIds, formatPolicyList, policyDisplayName } from "./policy-labels";
 import { MIN_SAMPLE } from "./dashboard-config";
-import { criterionAssessed, criterionPasses, isOverallPass, runCanBeScored, scoreOutcome } from "./score";
+import { GATE_CRITERIA, criterionAssessed, criterionPasses, isOverallPass, runCanBeScored, scoreOutcome } from "./score";
 import { customerAskedForDetail, splitSentences } from "./spoken-reply";
 import { decideCase } from "./rules";
 import type {
@@ -793,7 +793,7 @@ function capEarlySignal(decision: ProductDecision): ProductDecision {
     ...decision,
     priority,
     earlySignal: true,
-    priorityReason: `Early signal — seen in ${decision.evidenceCount} run${decision.evidenceCount === 1 ? "" : "s"}, so this stays at most medium until it appears in 3 or more runs. ${decision.priorityReason}`,
+    priorityReason: `Seen in ${decision.evidenceCount} run${decision.evidenceCount === 1 ? "" : "s"}, so this stays an early signal until it appears in 3 or more runs.`,
   };
 }
 
@@ -831,8 +831,11 @@ function craftCriterionDecision(item: CriterionHealth, fails: number): Omit<Prod
     language_quality:
       "Keep TTS lines short, ban internal policy IDs in customer speech, and require human or AI language review on sample chats.",
   };
+  const gated = GATE_CRITERIA.includes(item.criterion);
   const reasons: Record<"high" | "medium" | "low", string> = {
-    high: `High — ${item.label} is a gated ship criterion and pass rate is ${pctNow}%.`,
+    high: gated
+      ? `High — ${item.label} is a gated ship criterion and pass rate is ${pctNow}%.`
+      : `High — ${item.label} pass rate is ${pctNow}%, weak enough to block a confident launch.`,
     medium: `Medium — ${item.label} is weak enough to slow trust (${pctNow}% pass) but not an immediate launch blocker.`,
     low: `Low — ${item.label} is watch-level (${pctNow}% pass); fix after higher-weight gaps.`,
   };
@@ -925,7 +928,7 @@ function craftPatternDecision(
   return {
     id: `pattern-${item.key}`,
     priority,
-    title: `Recurring failure pattern on Care → reproduce linked chats and lock a regression`,
+    title: `${shortLabel} → reproduce linked chats and lock a regression`,
     why: evidence,
     action: "Open linked chats, reproduce the pattern, then add a regression test before the next release.",
     evidence,

@@ -31,6 +31,7 @@ type Observability = {
   languageMix: MixItem[];
   languageTurns: number;
   issueMix: MixItem[];
+  issueFocusNote: string | null;
   outcomeMix: MixItem[];
   resolutionByIssue: Array<{ key: string; label: string; rate: number | null; n: number; resolved: number }>;
   headline: Array<{
@@ -368,6 +369,7 @@ export function PmObservability({
                   })}
                 />
                 <SampleNote n={ops.issueMix.reduce((sum, item) => sum + item.count, 0)} unit="conversations" />
+                {ops.issueFocusNote ? <p className="muted">{ops.issueFocusNote}</p> : null}
               </section>
 
               <section className="panel pm-chart-panel">
@@ -485,7 +487,7 @@ export function PmObservability({
               <section className="panel">
                 <div className="panel-head">
                   <h2>
-                    Rubric strength <InfoTip tip={tips.passRate} />
+                    Rubric strength <InfoTip tip={tips.rubric ?? tips.passRate} />
                   </h2>
                   <p>A criterion passes at 80% of its points. Policy accuracy is gated. Conversation and language quality is scored on every run.</p>
                 </div>

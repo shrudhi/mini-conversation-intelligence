@@ -21,7 +21,8 @@ import {
   weekStartIso,
   type DashboardOutcome,
 } from "./conversation-metrics";
-import { extractWriteback } from "./call-platform";
+import { extractWriteback, finalizeSessionPlatform } from "./call-platform";
+import { flowModuleLabel, type FlowModuleId } from "./conversation-flow";
 import { buildDeskMetrics } from "./desk";
 import { collectResponseLatencies } from "./response-latency";
 import type { SafetySummary } from "./safety-checks";
@@ -112,6 +113,7 @@ export type ObservabilitySummary = {
   };
   outcomeMix: MixItem[];
   dropoffByModule: MixItem[];
+  issueFocusNote: string | null;
   resolutionByIssue: Array<{ key: string; label: string; rate: number | null; n: number; resolved: number }>;
   headline: HeadlineTile[];
   focus: FocusItem[];
@@ -186,8 +188,12 @@ export function buildObservability(
 
   const customerSessions = allLive.filter((session) => isCustomerSession(session, tags));
   const repeats = repeatFlags(customerSessions);
+  const laterRepeats = laterRepeatFlags(customerSessions);
   const outcomeCounts = new Map<string, number>();
   const issueCounts = new Map<string, number>();
+  const dropModuleCounts = new Map<string, number>();
+  let missingIssueCount = 0;
+  let missingOrderCount = 0;
   const languageCounts: Record<string, number> = { en: 0, hi: 0, hinglish: 0, uncertain: 0 };
   const volumeMap = new Map<string, { conversations: number; tickets: number; handoffs: number }>();
   const latencyMap = new Map<string, number[]>();
@@ -221,9 +227,18 @@ export function buildObservability(
 
     const outcome = classifyDashboardOutcome(session);
     outcomeCounts.set(outcome, (outcomeCounts.get(outcome) ?? 0) + 1);
+    if (outcome === "dropped_mid_call") {
+      const moduleId = dropModuleFor(session);
+      dropModuleCounts.set(moduleId, (dropModuleCounts.get(moduleId) ?? 0) + 1);
+    }
 
     const issue = customerIssueKey(session);
-    if (issue) issueCounts.set(issue, (issueCounts.get(issue) ?? 0) + 1);
+    if (issue) {
+      issueCounts.set(issue, (issueCounts.get(issue) ?? 0) + 1);
+    } else {
+      missingIssueCount += 1;
+      if (!sessionOrderId(session)) missingOrderCount += 1;
+    }
 
     interruptionTotal += session.interruptions ?? 0;
     const duration = conversationDurationMs(session);
@@ -231,12 +246,12 @@ export function buildObservability(
     costs.push(conversationCostInr(session));
 
     containDenom += 1;
-    const customerRepeat = isCustomerSession(session, tags) && Boolean(repeats.get(session.id));
+    const laterCustomerRepeat = isCustomerSession(session, tags) && Boolean(laterRepeats.get(session.id));
     if (isCustomerSession(session, tags) && contactKey(session)) {
       repeatDenom += 1;
       if (repeats.get(session.id)) repeatCount += 1;
     }
-    if (outcome === "resolved_by_ai" && !customerRepeat) {
+    if (outcome === "resolved_by_ai" && !laterCustomerRepeat) {
       contained += 1;
     }
 
@@ -367,6 +382,15 @@ export function buildObservability(
     }),
   ];
 
+  const outcomeMix = orderedOutcomes(outcomeCounts, liveSessions.length);
+  const dropoffByModule = toMix(dropModuleCounts, {
+    greeting_disclosure: "Greeting",
+    identify_order: "Order identification",
+    diagnose_issue: "Issue diagnosis",
+    resolve_action: "Resolve / action",
+    closing: "Closing",
+    unknown: "Unknown step",
+  });
   const focus = buildFocus({
     containmentRate,
     containmentN: containDenom,
@@ -380,6 +404,11 @@ export function buildObservability(
     p95N: latency.responseMs.length,
     pickupHours,
     pickupN: pickupSamples,
+    conversations: liveSessions.length,
+    outcomeMix,
+    dropoffByModule,
+    unresolvedSurveys: submitted.filter((item) => item.resolved !== "yes").length,
+    submittedSurveys: csatDenom,
   });
 
   const dates = [...new Set([...volumeMap.keys(), ...latencyMap.keys()])].sort();
@@ -464,8 +493,9 @@ export function buildObservability(
       repeatSamples: repeatDenom,
       costPerConversationInr: costPer,
     },
-    outcomeMix: orderedOutcomes(outcomeCounts, liveSessions.length),
-    dropoffByModule: [],
+    outcomeMix,
+    dropoffByModule,
+    issueFocusNote: issueFocusNote(liveSessions.length, missingIssueCount, missingOrderCount),
     resolutionByIssue,
     headline,
     focus,
@@ -514,7 +544,7 @@ const tips: Record<string, MetricTip> = {
     definition: "Resolved by AI AND no repeat contact within 7 days.",
     formula: "Conversations classified Resolved by AI with no later Customer contact on the same customer + order within 7 days ÷ conversations with turns.",
     target: "60% or higher.",
-    ifOffTarget: "If off-target: inspect repeat contacts and unresolved refund cases before adding new intents.",
+    ifOffTarget: "If off-target: look at the outcome mix first — tickets, human asks, and mid-call drops — then check repeat contacts.",
   },
   resolution: {
     definition: "Share of submitted surveys where the customer said the issue was fully resolved. This is the customer's report, not the AI outcome label.",
@@ -572,7 +602,7 @@ const tips: Record<string, MetricTip> = {
   },
   issue: {
     definition: "What customers were calling about, using the signed-in case reason only.",
-    formula: "Count of conversations by case issue. Test labels such as privacy are excluded.",
+    formula: "Count of conversations whose signed-in order maps to a real case issue. Conversations with no matching case issue are left out of the chart.",
     target: "No single real issue above ~40% without an FAQ or policy investment.",
     ifOffTarget: "If off-target: write the top issue into the first reply and the ticket note.",
   },
@@ -595,10 +625,16 @@ const tips: Record<string, MetricTip> = {
     ifOffTarget: "If off-target: start with the tallest bar.",
   },
   aht: {
-    definition: "Average total conversation duration, from the first moment of the chat to the last turn.",
-    formula: "Mean of (last turn time − conversation start), shown as mm:ss.",
+    definition: "Average total conversation duration, from the first turn to the last turn.",
+    formula: "Mean of (last turn timestamp − first turn timestamp), shown as mm:ss. Session createdAt is not used, because sample chats can be dated earlier for the weekly chart.",
     target: "Watch for jumps; this is handle time, not per-reply delay.",
     ifOffTarget: "If off-target: look for chats that stall while waiting on identity or a ticket confirmation.",
+  },
+  rubric: {
+    definition: "Share of scored conversations passing each criterion (≥80% of its points). The weakest high-weight criterion is usually the next fix.",
+    formula: "For each criterion: conversations that earned at least 80% of that criterion’s points ÷ conversations where the criterion was assessed.",
+    target: "Investigate the weakest high-weight criterion first.",
+    ifOffTarget: "If off-target: open Conversation review for the weakest high-weight bar and fix that failure before adding channels.",
   },
   language: {
     definition: "Share of turns in English, Hindi, Hinglish, or uncertain.",
@@ -682,30 +718,35 @@ function buildFocus(input: {
   p95N: number;
   pickupHours: number | null;
   pickupN: number;
+  conversations: number;
+  outcomeMix: MixItem[];
+  dropoffByModule: MixItem[];
+  unresolvedSurveys: number;
+  submittedSurveys: number;
 }): FocusItem[] {
   const items: Array<FocusItem & { severity: number }> = [];
   if (input.containmentN >= MIN_SAMPLE) {
-    pushGap(items, "containment", input.containmentRate, DASHBOARD_TARGETS.containmentRate, "higher", (gap) => ({
+    pushGap(items, "containment", input.containmentRate, DASHBOARD_TARGETS.containmentRate, "higher", () => ({
       id: "containment",
-      line: `Containment is ${pct(input.containmentRate)}, ${gap} below the 60% target — close repeat refund contacts in the first chat.`,
+      line: containmentFocusLine(input),
     }));
   }
   if (input.resolutionN >= MIN_SAMPLE) {
     pushGap(items, "resolution", input.resolutionRate, DASHBOARD_TARGETS.customerResolutionRate, "higher", (gap) => ({
       id: "resolution",
-      line: `Customer-reported resolution is ${pct(input.resolutionRate)}, ${gap} below the 70% target — chase open refund and pickup tickets the same day.`,
+      line: `Customer-reported resolution is ${pct(input.resolutionRate)}, ${gap} below the 70% target — ${input.unresolvedSurveys} of ${input.submittedSurveys} submitted surveys were not fully resolved, so chase the open refund and pickup tickets behind those surveys.`,
     }));
   }
   if (input.repeatN >= MIN_SAMPLE) {
     pushGap(items, "repeat", input.repeatContactRate, DASHBOARD_TARGETS.repeatContactRate, "lower", (gap) => ({
       id: "repeat",
-      line: `Repeat contact is ${pct(input.repeatContactRate)}, ${gap} above the 10% target — stop sending customers back for the same order status.`,
+      line: `Repeat contact is ${pct(input.repeatContactRate)}, ${gap} above the 10% target — the same customer and order came back within 7 days, so close that case in the first chat.`,
     }));
   }
   if (input.csatN >= MIN_SAMPLE) {
     pushGap(items, "csat", input.csat, DASHBOARD_TARGETS.csatRate, "higher", (gap) => ({
       id: "csat",
-      line: `CSAT is ${pct(input.csat)}, ${gap} below the 80% target — read unresolved survey comments before changing prompts.`,
+      line: `CSAT is ${pct(input.csat)}, ${gap} below the 80% target — read the unsatisfied survey comments before changing prompts.`,
     }));
   }
   if (input.p95N >= MIN_SAMPLE && input.p95 !== null && input.p95 > DASHBOARD_TARGETS.p95ResponseMs) {
@@ -728,6 +769,85 @@ function buildFocus(input: {
     .sort((a, b) => b.severity - a.severity)
     .slice(0, 3)
     .map(({ id, line }) => ({ id, line }));
+}
+
+function containmentFocusLine(input: {
+  containmentRate: number | null;
+  conversations: number;
+  outcomeMix: MixItem[];
+  dropoffByModule: MixItem[];
+  repeatContactRate: number | null;
+}): string {
+  const share = (key: string) => input.outcomeMix.find((item) => item.key === key)?.share ?? 0;
+  const resolvedShare = share("resolved_by_ai");
+  const dropShare = share("dropped_mid_call");
+  const humanShare = share("asked_for_human");
+  const ticketShare = share("ticket_payments") + share("ticket_logistics") + share("ticket_exceptions");
+  const contributors = [
+    { key: "dropped_mid_call", share: dropShare, text: `${pct(dropShare)} of chats drop mid-call` },
+    { key: "asked_for_human", share: humanShare, text: `${pct(humanShare)} ask for a human` },
+    { key: "ticket", share: ticketShare, text: `${pct(ticketShare)} raise a ticket` },
+  ]
+    .filter((item) => item.share > 0)
+    .sort((a, b) => b.share - a.share);
+
+  const cause =
+    resolvedShare < DASHBOARD_TARGETS.containmentRate
+      ? contributors
+          .slice(0, 2)
+          .map((item) => item.text)
+          .join(" and ")
+      : input.repeatContactRate && input.repeatContactRate > 0
+        ? `${pct(input.repeatContactRate)} of customer chats are repeat contacts`
+        : `${pct(resolvedShare)} of chats resolved by AI`;
+
+  const top = contributors[0]?.key;
+  const dropModule = input.dropoffByModule[0];
+  const action =
+    resolvedShare >= DASHBOARD_TARGETS.containmentRate && (input.repeatContactRate ?? 0) > 0
+      ? "close repeat contacts in the first chat"
+      : top === "dropped_mid_call"
+        ? `reduce drops at ${dropActionLabel(dropModule?.key)}`
+        : top === "asked_for_human"
+          ? "resolve human asks in the first chat before handing off"
+          : top === "ticket"
+            ? "close ticketed refund and pickup cases without a second contact"
+            : "raise the Resolved-by-AI share before adding new intents";
+
+  return `Containment ${pct(input.containmentRate)} vs 60% — ${cause} → ${action}.`;
+}
+
+function dropActionLabel(moduleId: string | undefined): string {
+  if (moduleId === "identify_order") return "order identification";
+  if (moduleId === "greeting_disclosure") return "greeting";
+  if (moduleId === "diagnose_issue") return "issue diagnosis";
+  if (moduleId === "resolve_action") return "the resolve step";
+  if (moduleId === "closing") return "closing";
+  return "the step where chats stop";
+}
+
+function dropModuleFor(session: PersistedSession): string {
+  if (session.droppedAtModule) return session.droppedAtModule;
+  if (session.ended) {
+    const finalized = finalizeSessionPlatform(session);
+    if (finalized.droppedAtModule) return finalized.droppedAtModule;
+  }
+  if (!session.verifiedOrderId && !session.selectedOrderId) return "identify_order";
+  if (session.flowModule && session.flowModule !== "greeting_disclosure") return session.flowModule;
+  const last = session.turns.at(-1);
+  if (!last?.disclosed) return "diagnose_issue";
+  return "resolve_action";
+}
+
+function issueFocusNote(conversations: number, missingIssueCount: number, missingOrderCount: number): string | null {
+  if (!conversations || missingIssueCount <= 0) return null;
+  if (missingOrderCount === missingIssueCount) {
+    return `${missingIssueCount} of ${conversations} conversations had no order identified, so no issue is counted.`;
+  }
+  if (missingOrderCount === 0) {
+    return `${missingIssueCount} of ${conversations} conversations had no matching case issue, so no issue is counted.`;
+  }
+  return `${missingIssueCount} of ${conversations} conversations had no countable issue (${missingOrderCount} with no order identified), so no issue is counted.`;
 }
 
 function pushGap(
@@ -778,6 +898,14 @@ function slaClockClosed(ticket: MockTicket, now = Date.now()): boolean {
 }
 
 function repeatFlags(sessions: PersistedSession[]): Map<string, boolean> {
+  return contactFlags(sessions, "either");
+}
+
+function laterRepeatFlags(sessions: PersistedSession[]): Map<string, boolean> {
+  return contactFlags(sessions, "later");
+}
+
+function contactFlags(sessions: PersistedSession[], direction: "either" | "later"): Map<string, boolean> {
   const flags = new Map<string, boolean>();
   const groups = new Map<string, PersistedSession[]>();
   for (const session of sessions) {
@@ -796,7 +924,10 @@ function repeatFlags(sessions: PersistedSession[]): Map<string, boolean> {
       const repeat = sorted.some((other, index) => {
         if (index === i) return false;
         const stamp = Date.parse(other.createdAt);
-        return Number.isFinite(current) && Number.isFinite(stamp) && Math.abs(stamp - current) <= windowMs;
+        if (!Number.isFinite(current) || !Number.isFinite(stamp)) return false;
+        const gap = stamp - current;
+        if (direction === "later") return gap > 0 && gap <= windowMs;
+        return Math.abs(gap) <= windowMs;
       });
       flags.set(sorted[i]!.id, repeat);
     }

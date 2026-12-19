@@ -10,6 +10,7 @@
     "test": "tsx --require ./tests/stub-server-only.cjs --test tests/*.test.ts"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "music-metadata": "^10.9.1",
     "next": "^15.5.4",
     "openai": "^7.23.0",

@@ -40,6 +40,7 @@ export function getAgentSettings(): Promise<AgentStyleSettings> {
 
 export function saveAgentSettings(input: unknown): Promise<AgentStyleSettings> {
   return withStoreLock(async () => {
+    await readJson<Partial<AgentStyleSettings> | null>(SETTINGS_FILE, null);
     const next = normalizeAgentSettings({ ...defaultAgentSettings(), ...(typeof input === "object" && input ? input : {}) });
     next.updatedAt = new Date().toISOString();
     await writeJson(SETTINGS_FILE, next);
